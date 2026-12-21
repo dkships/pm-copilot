@@ -22,6 +22,32 @@ import { scrubPii, scrubPiiArray } from "./pii-scrubber.js";
 
 // ── Formatting (PII scrubbing happens here) ──
 
+const ADMIN_ROLE = "admin";
+const QUOTE_MAX_CHARS = 200;
+const ELLIPSIS = "...";
+
+/** Shorten text that has already been scrubbed; cutting first could split PII. */
+function truncateText(text: string): string {
+  if (text.length <= QUOTE_MAX_CHARS) {
+    return text;
+  }
+  return text.slice(0, QUOTE_MAX_CHARS - ELLIPSIS.length) + ELLIPSIS;
+}
+
+/** Embedded newlines would let customer text add headings to a markdown plan. */
+function oneLine(text: string): string {
+  return text.replace(/\s+/g, " ").trim();
+}
+
+/** Scrub short text such as a title or label, adding what was found to the sink. */
+function scrubLine(text: string | null | undefined, piiSink: Set<string>): string {
+  const { text: scrubbed, piiCategoriesFound } = scrubPii(text ?? "");
+  for (const category of piiCategoriesFound) {
+    piiSink.add(category);
+  }
+  return oneLine(scrubbed);
+}
+
 // PII categories found while formatting are collected into an explicit
 // per-request sink (never a module global — concurrent tool calls interleave).
 export function formatConversation(
@@ -31,15 +57,14 @@ export function formatConversation(
   // Thread bodies are excluded by design — subject + preview carry the customer voice
   const rawMessages = [conv.preview].filter(Boolean);
   const { texts: customerMessages, piiCategoriesFound } = scrubPiiArray(rawMessages);
-  const subjectScrub = scrubPii(conv.subject ?? "");
   const previewScrub = scrubPii(conv.preview ?? "");
-  for (const cat of [...piiCategoriesFound, ...subjectScrub.piiCategoriesFound, ...previewScrub.piiCategoriesFound]) {
+  for (const cat of [...piiCategoriesFound, ...previewScrub.piiCategoriesFound]) {
     piiSink.add(cat);
   }
   return {
     id: conv.id,
     number: conv.number,
-    subject: subjectScrub.text,
+    subject: scrubLine(conv.subject, piiSink),
     status: conv.status,
     createdAt: conv.createdAt,
     closedAt: conv.closedAt,
@@ -57,12 +82,10 @@ export function formatFeatureRequest(
 ): FormattedFeatureRequest {
   // ProductLift fields can arrive null (deleted authors, empty descriptions);
   // guard them the way formatConversation guards HelpScout's.
-  const titleScrub = scrubPii(req.title ?? "");
   const descScrub = scrubPii(req.description ?? "");
   // The URL slug is built from the title, so it can carry the same PII.
   const urlScrub = scrubPii(req.url ?? "");
   for (const cat of [
-    ...titleScrub.piiCategoriesFound,
     ...descScrub.piiCategoriesFound,
     ...urlScrub.piiCategoriesFound,
   ]) {
@@ -70,17 +93,18 @@ export function formatFeatureRequest(
   }
   return {
     id: req.id,
-    title: titleScrub.text,
+    title: scrubLine(req.title, piiSink),
     description: descScrub.text,
-    status: req.status?.name ?? null,
-    category: req.category?.name ?? null,
+    status: req.status?.name ? scrubLine(req.status.name, piiSink) : null,
+    category: req.category?.name ? scrubLine(req.category.name, piiSink) : null,
     votes_count: req.votes_count ?? 0,
     comments_count: req.comments_count ?? 0,
     portal: req.portal,
     url: req.url === undefined ? undefined : urlScrub.text,
     created_at: req.created_at,
     updated_at: req.updated_at,
-    comments: (req.comments ?? []).map((c) => {
+    // Staff replies are not customer voice and can describe internal process.
+    comments: (req.comments ?? []).filter((c) => c.author?.role !== ADMIN_ROLE).map((c) => {
       const commentScrub = scrubPii(c.comment ?? "");
       for (const cat of commentScrub.piiCategoriesFound) piiSink.add(cat);
       // Commenter names are deliberately dropped — only the role leaves the
@@ -125,7 +149,7 @@ export function formatDeflectedConversation(
     id: conv.id,
     // The opening customer turn stands in for a title — Chatbase's auto-titles
     // are v2-only, and the first question is the clearer intent signal.
-    title: (customerMessages[0] ?? "").replace(/\s+/g, " ").trim(),
+    title: truncateText(oneLine(customerMessages[0] ?? "")),
     agent: agentName,
     channel: conv.source ?? "unknown",
     customerMessages,
@@ -173,21 +197,40 @@ const AGENT_RESPONSE_PATTERNS: RegExp[] = [
   /before i proceed/i,
 ];
 
+// Two patterns contain ".*", which is quadratic on long repetitive text.
+// Agent phrasing shows up early, so a prefix is enough.
+const AGENT_CHECK_MAX_CHARS = 2_000;
+
 export function isLikelyAgentResponse(text: string): boolean {
-  if (!text || text.length === 0) return true;
-  for (const pattern of AGENT_RESPONSE_PATTERNS) {
-    if (pattern.test(text)) return true;
+  if (!text) {
+    return true;
   }
-  return false;
+  const start = text.slice(0, AGENT_CHECK_MAX_CHARS);
+  return AGENT_RESPONSE_PATTERNS.some((pattern) => pattern.test(start));
 }
 
 // ── Shared response-shaping helpers ──
 
+/**
+ * An error's message, scrubbed. Error text can carry API response bodies, and
+ * MCP clients save stderr to log files, so use this for logs and output alike.
+ */
+export function safeMessage(error: unknown): string {
+  return scrubPii(error instanceof Error ? error.message : String(error)).text;
+}
+
+/**
+ * Defuse images, links and HTML in customer text placed in markdown, so a
+ * ticket can't make a rendered plan load a remote image.
+ */
+export function escapeMarkdown(text: string): string {
+  return text.replace(/\]\(/g, "]\\(").replace(/</g, "&lt;");
+}
+
 export function toErrorResult(error: unknown) {
-  const message = error instanceof Error ? error.message : "Unknown error";
-  // Error text can carry API response bodies; scrub like every other output.
+  const message = error instanceof Error ? safeMessage(error) : "Unknown error";
   return {
-    content: [{ type: "text" as const, text: scrubPii(`Error: ${message}`).text }],
+    content: [{ type: "text" as const, text: `Error: ${message}` }],
     isError: true as const,
   };
 }
@@ -256,9 +299,9 @@ export function extractQuotesForTheme(
       if (!conv) continue;
       // role === "user" already guarantees customer voice, so the agent-text
       // heuristics that the HelpScout path needs do not apply here.
-      const msg = (conv.customerMessages[0] ?? "").replace(/\s+/g, " ").trim();
+      const msg = oneLine(conv.customerMessages[0] ?? "");
       if (!msg) continue;
-      const truncated = msg.length > 200 ? msg.slice(0, 197) + "..." : msg;
+      const truncated = truncateText(msg);
       const confidence =
         conv.answerConfidence === null
           ? ""
@@ -270,9 +313,9 @@ export function extractQuotesForTheme(
 
       // Prefer customer message that isn't agent text, fall back to subject.
       // Collapse whitespace so embedded newlines can't break markdown output.
-      const msg = (conv.customerMessages[0] ?? "").replace(/\s+/g, " ").trim();
+      const msg = oneLine(conv.customerMessages[0] ?? "");
       if (msg && !isLikelyAgentResponse(msg)) {
-        const truncated = msg.length > 200 ? msg.slice(0, 197) + "..." : msg;
+        const truncated = truncateText(msg);
         quotes.push(`[Support ticket] "${truncated}"`);
       } else if (conv.subject && !isLikelyAgentResponse(conv.subject)) {
         quotes.push(`[Support ticket] "${conv.subject}"`);
@@ -281,10 +324,10 @@ export function extractQuotesForTheme(
     } else {
       const req = featureRequestMap.get(dp.id);
       if (req) {
-        const customerComment = req.comments.find((c) => c.role !== "admin");
+        const customerComment = req.comments.find((c) => c.role !== ADMIN_ROLE);
         if (customerComment && !isLikelyAgentResponse(customerComment.comment)) {
-          const msg = customerComment.comment.replace(/\s+/g, " ").trim();
-          const truncated = msg.length > 200 ? msg.slice(0, 197) + "..." : msg;
+          const msg = oneLine(customerComment.comment);
+          const truncated = truncateText(msg);
           quotes.push(`[Feature request, ${req.votes_count} votes] "${truncated}"`);
         } else {
           quotes.push(`[Feature request, ${req.votes_count} votes] "${req.title}"`);
@@ -453,17 +496,6 @@ export interface ThemeEvidence {
   counts: { tickets: number; feature_requests: number; chats: number };
   truncated: boolean;
   evidence: EvidenceRecord[];
-}
-
-// A chat's opening message is free text of any length; cap it like a quote.
-const EVIDENCE_TEXT_MAX_CHARS = 200;
-const ELLIPSIS = "...";
-
-function truncateText(text: string): string {
-  if (text.length <= EVIDENCE_TEXT_MAX_CHARS) {
-    return text;
-  }
-  return text.slice(0, EVIDENCE_TEXT_MAX_CHARS - ELLIPSIS.length) + ELLIPSIS;
 }
 
 const EVIDENCE_TYPE_BY_SOURCE: Record<Exclude<EvidenceSource, "all">, EvidenceRecord["type"]> = {

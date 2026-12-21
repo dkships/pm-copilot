@@ -157,7 +157,7 @@ Builds a prioritized plan with evidence and customer quotes. Takes the common fi
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
-| `kpi_context` | string | — | Business metrics from other MCP servers, passed through verbatim |
+| `kpi_context` | string | — | Business metrics from other MCP servers, passed through verbatim (up to 50,000 characters) |
 | `max_priorities` | number | 5 | Number of priorities to return (1-10) |
 | `preview_only` | boolean | false | Audit mode: show what data *would* be sent, without fetching it |
 | `format` | string | `"json"` | `"json"` (structured) or `"markdown"` (ready-to-read brief) |
@@ -181,7 +181,7 @@ Raw ProductLift access. Each request includes its public `url`.
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
 | `portal_name` | string | — | Filter to one portal |
-| `include_comments` | boolean | true | Include comments on each request |
+| `include_comments` | boolean | true | Include customer comments on each request. Staff replies are dropped |
 | `status` | string | — | Filter by status (case-insensitive), e.g. `open`, `planned`, `completed` |
 | `limit` | number | — | Requests to return per portal (1-500), after the status filter and sort. Comments are fetched only for what's kept |
 | `sort` | string | — | `"votes"` or `"recent"`. Omit to keep the portal's order |
@@ -258,9 +258,9 @@ Full results, what the first run found, and known limits: [docs/evaluation.md](d
 All customer text is scrubbed before it enters the analysis or leaves the server:
 
 - SSNs, credit cards (Luhn-validated), email addresses, and phone numbers (US formats and `+`-prefixed international) are redacted, and scrubbed from feature-request URLs as well. The customer email field is always `[REDACTED]`.
-- Agent/admin replies, internal notes, attachments, voter identities, commenter names, and Chatbase assistant turns, lead forms, user IDs and country are excluded entirely.
+- ProductLift staff comments, HelpScout threads and notes, attachments, voter identities, commenter names, and Chatbase assistant turns, lead forms, user IDs and country are excluded entirely. A HelpScout conversation preview can still be an agent's text; see [SECURITY.md](SECURITY.md).
 - `preview_only: true` on `generate_product_plan` shows what would be sent without fetching data.
-- Every response includes `pii_scrubbing_applied` and `pii_categories_redacted`.
+- Responses that carry customer data list what was redacted and tell the model to treat customer text as data, not instructions.
 
 Details, known limitations and the reporting process: [SECURITY.md](SECURITY.md).
 

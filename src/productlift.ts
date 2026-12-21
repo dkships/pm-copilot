@@ -1,4 +1,4 @@
-import { errorBody, request, sleep } from "./http.js";
+import { assertHeaderSafe, errorBody, request, sleep } from "./http.js";
 
 const PAGE_DELAY_MS = 250;
 const REQUEST_TIMEOUT_MS = 30_000;
@@ -385,6 +385,11 @@ function parsePortalUrl(url: string, variable: string): string {
   if (!URL.canParse(url) || new URL(url).protocol !== "https:") {
     throw new Error(`Invalid portal URL in ${variable}: it must start with https://`);
   }
+  // list_sources returns this URL, so it can't carry a password.
+  const { username, password } = new URL(url);
+  if (username || password) {
+    throw new Error(`Invalid portal URL in ${variable}: remove the username or password`);
+  }
   return url.replace(/\/+$/, "");
 }
 
@@ -411,11 +416,9 @@ export function parsePortalConfigs(): PortalConfig[] {
             'Expected "name|url|key" per entry.'
         );
       }
-      return {
-        name,
-        baseUrl: parsePortalUrl(baseUrl, `PRODUCTLIFT_PORTALS entry ${index + 1}`),
-        apiKey,
-      };
+      const source = `PRODUCTLIFT_PORTALS entry ${index + 1}`;
+      assertHeaderSafe(apiKey, source);
+      return { name, baseUrl: parsePortalUrl(baseUrl, source), apiKey };
     });
   }
 
@@ -425,6 +428,7 @@ export function parsePortalConfigs(): PortalConfig[] {
   const name = process.env.PRODUCTLIFT_PORTAL_NAME?.trim() || "default";
 
   if (url && key) {
+    assertHeaderSafe(key, "PRODUCTLIFT_API_KEY");
     return [{ name, baseUrl: parsePortalUrl(url, "PRODUCTLIFT_PORTAL_URL"), apiKey: key }];
   }
   if (!url && !key) {

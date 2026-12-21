@@ -4,6 +4,8 @@
  * Each client keeps its own auth handling and pagination.
  */
 
+import { scrubPii } from "./pii-scrubber.js";
+
 const HTTP_TOO_MANY_REQUESTS = 429;
 const HTTP_SERVER_ERROR = 500;
 const MAX_429_RETRIES = 3;
@@ -100,8 +102,22 @@ export async function request(
   }
 }
 
-/** The response body, shortened for use in an error message. */
+/**
+ * An API key can go in a header only as printable ASCII. fetch's own error
+ * quotes the whole value, so check first and name the variable instead.
+ */
+export function assertHeaderSafe(key: string, variable: string): void {
+  if (!/^[\x21-\x7E]+$/.test(key)) {
+    throw new Error(`The API key in ${variable} contains spaces, line breaks or other invalid characters`);
+  }
+}
+
+/**
+ * The response body, for use in an error message. Scrubbed before it is
+ * shortened: a cut through an email or phone number would hide it from the
+ * scrubber.
+ */
 export async function errorBody(res: Response): Promise<string> {
-  const text = (await res.text()).trim();
+  const text = scrubPii((await res.text()).trim()).text;
   return text.length > MAX_ERROR_BODY_CHARS ? `${text.slice(0, MAX_ERROR_BODY_CHARS)}…` : text;
 }

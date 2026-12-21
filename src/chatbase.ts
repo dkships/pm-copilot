@@ -11,7 +11,7 @@
  * Both API versions need a Chatbase Standard plan or higher.
  */
 
-import { errorBody, request } from "./http.js";
+import { assertHeaderSafe, errorBody, request } from "./http.js";
 
 const PAGE_SIZE = 50;
 const REQUEST_TIMEOUT_MS = 30_000;
@@ -232,6 +232,15 @@ export class ChatbaseClient {
       return !Number.isFinite(createdMs) || createdMs >= start.getTime();
     });
   }
+}
+
+/** The account-wide API key, or undefined when Chatbase isn't configured. */
+export function parseChatbaseKey(): string | undefined {
+  const key = process.env.CHATBASE_API_KEY?.trim() || undefined;
+  if (key) {
+    assertHeaderSafe(key, "CHATBASE_API_KEY");
+  }
+  return key;
 }
 
 /**
