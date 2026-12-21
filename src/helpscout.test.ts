@@ -92,7 +92,7 @@ describe("HelpScoutClient 429 retry", () => {
     const client = new HelpScoutClient("id", "secret");
     const promise = client.fetchMailboxes();
     const assertion = expect(promise).rejects.toThrow(
-      /rate limit exceeded on \/mailboxes after 3 retries/
+      /rate limit exceeded on \/v2\/mailboxes after 3 retries/
     );
 
     await vi.runAllTimersAsync();

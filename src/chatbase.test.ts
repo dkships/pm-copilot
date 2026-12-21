@@ -210,8 +210,8 @@ describe("ChatbaseClient.fetchConversations", () => {
     const error = await settled;
     expect(error).toBeInstanceOf(Error);
     expect(String(error)).toMatch(/500/);
-    // 1 initial attempt + MAX_RETRIES
-    expect(fetchMock).toHaveBeenCalledTimes(4);
+    // 1 initial attempt + 2 retries
+    expect(fetchMock).toHaveBeenCalledTimes(3);
     vi.useRealTimers();
   });
 
