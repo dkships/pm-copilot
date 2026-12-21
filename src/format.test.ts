@@ -83,6 +83,7 @@ function theme(overrides: Partial<ThemeMatch> = {}): ThemeMatch {
     priority_score: 150.5,
     self_serve_failure_rate: null,
     mean_answer_confidence: null,
+    scored_chat_count: 0,
     data_points: [
       { id: "hs-1", source: "REACTIVE", title: "Billing question" },
       { id: "pl-a", source: "PROACTIVE", title: "CSV export" },

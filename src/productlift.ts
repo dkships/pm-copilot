@@ -80,6 +80,11 @@ export interface FeatureRequestsResult {
   commentFailures: number;
 }
 
+export interface FeatureRequestsPage extends FeatureRequestsResult {
+  // Posts that passed the status filter, before the limit.
+  totalMatching: number;
+}
+
 export type FeatureSort = "votes" | "recent";
 
 export interface FeatureRequestOptions {
@@ -140,6 +145,11 @@ export class ProductLiftClient {
 
   get portalName(): string {
     return this.portal.name;
+  }
+
+  /** When the post list in use was downloaded, in epoch ms; null before that. */
+  get postsFetchedAt(): number | null {
+    return this.postsCache?.fetchedAt ?? null;
   }
 
   static filterRecent(posts: PostSummary[], sinceDaysAgo: number): PostSummary[] {
@@ -321,7 +331,7 @@ export class ProductLiftClient {
     return res.data ? [res.data] : [];
   }
 
-  async fetchFeatureRequests(options: FeatureRequestOptions): Promise<FeatureRequestsResult> {
+  async fetchFeatureRequests(options: FeatureRequestOptions): Promise<FeatureRequestsPage> {
     let posts = await this.fetchPosts();
 
     // Filter, sort and limit BEFORE the comment-fetch loop so dropped posts
@@ -332,7 +342,8 @@ export class ProductLiftClient {
       posts = posts.filter((p) => p.status?.name?.toLowerCase() === status.toLowerCase());
     }
 
-    const limit = options.limit ?? posts.length;
+    const totalMatching = posts.length;
+    const limit = options.limit ?? totalMatching;
     if (options.sort === "votes") {
       posts = ProductLiftClient.sortByVotes(posts, limit);
     } else if (options.sort === "recent") {
@@ -342,11 +353,12 @@ export class ProductLiftClient {
     }
 
     if (options.includeComments) {
-      return this.withComments(posts);
+      return { ...(await this.withComments(posts)), totalMatching };
     }
     return {
       requests: posts.map((post) => ({ ...post, comments: [], portal: this.portal.name })),
       commentFailures: 0,
+      totalMatching,
     };
   }
 

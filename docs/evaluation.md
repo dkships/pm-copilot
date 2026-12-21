@@ -4,13 +4,13 @@ The scoring formula only matters if the theme matching underneath it is right. `
 
 ## Why keyword matching
 
-Themes are matched with keyword lists, not embeddings or an LLM classifier. Single-word keywords match on a word boundary with an optional regular plural suffix; multi-word keywords also match on word boundaries. That's a deliberate trade-off:
+Themes are matched with keyword lists, not embeddings or an LLM classifier. Keywords match whole words, with an optional regular plural suffix, and a space in a keyword also matches a hyphen or line break. I chose that for three reasons:
 
 - Customer text never leaves the server for a third-party embedding or classification API. The PII guarantees in [SECURITY.md](../SECURITY.md) only hold because nothing in the matching path makes a network call.
 - The same input always produces the same themes, so a priority ranking can be audited and explained. An LLM classifier would reshuffle rankings between runs.
 - No token cost or latency per data point.
 
-The cost is recall. Keyword lists miss paraphrases, and they miss them unevenly across products. On held-out live chat data a third of conversations still match no theme. The eval exists to quantify that, and it's published rather than hidden.
+The cost is recall. Keyword lists miss paraphrases, and they miss them unevenly across products. On held-out live chat data a third of conversations still match no theme. The eval exists to quantify that.
 
 ## Running it
 
@@ -48,7 +48,7 @@ Against the committed fixture (86 hand-labelled examples as of 1.5.0; the v2 row
 
 Treat that with suspicion. The config was iterated against this fixture, so the v3 figure is in-sample and flatters itself. It's a regression gate: it tells you a change broke something, not how well matching works.
 
-The number that means something is held-out real data: 1,100 chat conversations across four products, from a 30-day window *before* the one the new themes were derived from.
+The number to go by is held-out real data: 1,100 chat conversations across four products, from a 30-day window *before* the one the new themes were derived from.
 
 Unmatched conversations fell from 39.9% (v2) to 33.1% (v3). The biggest gains came from the products whose vocabulary the config never covered, and a third of conversations still match nothing, so there's plenty left.
 

@@ -16,19 +16,23 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
+import { parseArgs } from "node:util";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, "..");
 
-const args = process.argv.slice(2);
-const flag = (name, fallback) => {
-  const i = args.indexOf(name);
-  return i === -1 ? fallback : (args[i + 1] ?? true);
-};
-const AS_JSON = args.includes("--json");
-const SHOW_FAILURES = args.includes("--failures");
-const MIN_F1 = flag("--min-f1", null);
-const FIXTURE = resolve(root, String(flag("--fixture", "evals/theme-matching.jsonl")));
+const { values: options } = parseArgs({
+  options: {
+    json: { type: "boolean", default: false },
+    failures: { type: "boolean", default: false },
+    "min-f1": { type: "string" },
+    fixture: { type: "string", default: "evals/theme-matching.jsonl" },
+  },
+});
+const AS_JSON = options.json;
+const SHOW_FAILURES = options.failures;
+const MIN_F1 = options["min-f1"] ?? null;
+const FIXTURE = resolve(root, options.fixture);
 
 const { evaluate, confusionPairs } = await import(resolve(root, "dist", "theme-eval.js"));
 const { loadThemesConfig } = await import(resolve(root, "dist", "feedback-analyzer.js"));
@@ -49,6 +53,12 @@ try {
     });
 } catch (e) {
   console.error(`Failed to read fixture: ${e.message}`);
+  process.exit(1);
+}
+
+// Nothing to check would otherwise score a perfect 1.0 and pass the gate.
+if (examples.length === 0) {
+  console.error(`No examples in ${FIXTURE}`);
   process.exit(1);
 }
 

@@ -24,7 +24,7 @@ MCP server connecting an LLM to customer signal data (HelpScout support tickets,
 ## Working rules
 
 - Use `registerTool` / `registerResource` for MCP registration (not deprecated `.tool()`)
-- All API clients in their own module (e.g., `helpscout.ts`, `productlift.ts`, `chatbase.ts`)
+- All API clients in their own module (e.g., `helpscout.ts`, `productlift.ts`, `chatbase.ts`), sending requests through `http.ts`
 - Handle errors with `isError: true` responses
 - No `any` types. Use `as T` casts at API boundaries.
 - Theme config loaded at runtime via `fs.readFileSync` — edits don't require rebuild

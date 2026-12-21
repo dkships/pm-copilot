@@ -38,6 +38,7 @@ import {
   analyzeFeedback,
   loadThemesConfig,
   type AnalysisResult,
+  type ThemesConfig,
   type FormattedConversation,
   type FormattedFeatureRequest,
   type FormattedDeflectedConversation,
@@ -145,6 +146,17 @@ function describeAgents(): string {
   return agentConfigs.map((a) => a.name).join(", ");
 }
 
+function configErrors(): string[] {
+  const errors: Array<[string, string | undefined]> = [
+    ["HelpScout", helpscoutConfigError],
+    ["ProductLift", portalConfigError],
+    ["Chatbase", agentConfigError],
+  ];
+  return errors
+    .filter(([, error]) => error)
+    .map(([source, error]) => `${source} config error: ${error}`);
+}
+
 // At least one source has to work, or every tool call would fail.
 if (!helpscout && productliftClients.length === 0 && chatbaseClients.length === 0) {
   const hasConfigError = Boolean(helpscoutConfigError || portalConfigError || agentConfigError);
@@ -200,6 +212,9 @@ interface FetchParams {
   portal_name?: string;
   agent_name?: string;
   source_filter?: string;
+  // Set when a mailbox name couldn't be looked up: HelpScout then counts as a
+  // failed source and the others still run.
+  helpscout_error?: string;
 }
 
 interface FetchedData {
@@ -207,6 +222,8 @@ interface FetchedData {
   featureRequests: FormattedFeatureRequest[];
   deflected: FormattedDeflectedConversation[];
   analysis: AnalysisResult;
+  // The theme config behind `analysis`, to notice an edit.
+  themesKey: string;
   piiCategoriesRedacted: string[];
   dataSources: string[];
   warnings: string[];
@@ -235,15 +252,21 @@ function filterClientsByPortal(portalName: string | undefined): ProductLiftClien
 async function resolveMailboxId(
   mailboxName?: string,
   mailboxId?: string
-): Promise<string | undefined> {
-  if (mailboxId) return mailboxId;
-  if (!mailboxName) return undefined;
+): Promise<Pick<FetchParams, "mailbox_id" | "helpscout_error">> {
   // Without HelpScout there is nothing to resolve against; fetchForTool warns.
   if (!helpscout) {
-    return undefined;
+    return {};
+  }
+  if (mailboxId || !mailboxName) {
+    return { mailbox_id: mailboxId };
   }
 
-  const mailboxes = await helpscout.fetchMailboxes();
+  let mailboxes: Mailbox[];
+  try {
+    mailboxes = await helpscout.fetchMailboxes();
+  } catch (error) {
+    return { helpscout_error: `could not look up mailbox "${mailboxName}": ${safeMessage(error)}` };
+  }
   const match = mailboxes.find(
     (m) => m.name.toLowerCase() === mailboxName.toLowerCase()
   );
@@ -253,7 +276,7 @@ async function resolveMailboxId(
       `No HelpScout mailbox named "${mailboxName}". Available: ${available}`
     );
   }
-  return String(match.id);
+  return { mailbox_id: String(match.id) };
 }
 
 function filterClientsByAgent(agentName: string | undefined): ChatbaseClient[] {
@@ -271,6 +294,24 @@ interface SourceLeg {
   failed: number;
 }
 
+async function fetchHelpScout(
+  params: FetchParams,
+  piiSink: Set<string>
+): Promise<FormattedConversation[]> {
+  if (params.helpscout_error) {
+    throw new Error(params.helpscout_error);
+  }
+  if (!helpscout) {
+    return [];
+  }
+
+  const conversations = await helpscout.fetchConversations({
+    timeframeDays: params.timeframe_days,
+    mailboxId: params.mailbox_id,
+  });
+  return conversations.map((c) => formatConversation(c, piiSink));
+}
+
 async function fetchChatbase(
   params: FetchParams,
   piiSink: Set<string>
@@ -282,11 +323,9 @@ async function fetchChatbase(
       deflected: [],
       attempted: 0,
       failed: 0,
-      warnings: params.source_filter
-        ? [
-            `source_filter "${params.source_filter}" was ignored: no Chatbase agents are configured.`,
-          ]
-        : [],
+      warnings: (["source_filter", "agent_name"] as const)
+        .filter((name) => params[name])
+        .map((name) => `${name} "${params[name]}" was ignored: no Chatbase agents are configured.`),
     };
   }
 
@@ -458,26 +497,66 @@ interface CacheEntry {
 }
 
 const fetchCache = new Map<string, CacheEntry>();
+// Fetches still running, so identical calls made together share one.
+const fetchesInFlight = new Map<string, Promise<FetchedData>>();
 
 function cacheKey(params: FetchParams): string {
   // source_filter forks the whole entry even though it only affects the
   // Chatbase leg, so slicing one window by channel re-fetches HelpScout and
   // ProductLift each time. Correctness over efficiency; per-source caching is
   // the follow-up if channel slicing becomes a hot path.
-  return `${params.timeframe_days}|${params.mailbox_id ?? ""}|${params.portal_name ?? ""}|${params.top_voted_limit}|${params.agent_name ?? ""}|${params.source_filter ?? ""}|${params.include_comments ? "comments" : ""}`;
+  // Portal, agent and source names match case-insensitively, so they key that way.
+  const { portal_name = "", agent_name = "", source_filter = "" } = params;
+  return JSON.stringify([
+    params.timeframe_days,
+    params.top_voted_limit,
+    params.include_comments,
+    params.mailbox_id ?? null,
+    params.helpscout_error ?? null,
+    ...[portal_name, agent_name, source_filter].map((name) => name.toLowerCase()),
+  ]);
+}
+
+/** Theme edits apply without a refetch: redo only the analysis. */
+function withCurrentThemes(data: FetchedData, config: ThemesConfig): FetchedData {
+  const themesKey = JSON.stringify(config);
+  if (data.themesKey === themesKey) {
+    return data;
+  }
+  const analysis = analyzeFeedback(data.conversations, data.featureRequests, config, data.deflected);
+  return { ...data, analysis, themesKey };
 }
 
 async function cachedFetchAndAnalyze(params: FetchParams): Promise<FetchedData> {
+  // Read first: a broken theme config should fail before any API call.
+  const config = loadThemesConfig();
   const key = cacheKey(params);
+
   const cached = fetchCache.get(key);
   if (cached && Date.now() - cached.timestamp < cached.ttlMs) {
     const ageSeconds = ((Date.now() - cached.timestamp) / 1000).toFixed(0);
     console.error(`[pm-copilot] Cache hit (key=${key}, age=${ageSeconds}s)`);
+    cached.data = withCurrentThemes(cached.data, config);
     return cached.data;
   }
 
+  const running = fetchesInFlight.get(key);
+  if (running) {
+    return running;
+  }
+
   console.error(`[pm-copilot] Cache miss (key=${key}), fetching fresh data...`);
-  const data = await fetchAndAnalyze(params);
+  const fetching = fetchAndCache(key, params, config).finally(() => fetchesInFlight.delete(key));
+  fetchesInFlight.set(key, fetching);
+  return fetching;
+}
+
+async function fetchAndCache(
+  key: string,
+  params: FetchParams,
+  config: ThemesConfig
+): Promise<FetchedData> {
+  const data = await fetchAndAnalyze(params, config);
 
   // Never cache a total failure, and cache a partial one only briefly.
   if (!data.fetchFailed) {
@@ -487,15 +566,27 @@ async function cachedFetchAndAnalyze(params: FetchParams): Promise<FetchedData> 
 
   // Evict expired entries
   for (const [k, entry] of fetchCache) {
-    if (Date.now() - entry.timestamp >= entry.ttlMs) fetchCache.delete(k);
+    if (Date.now() - entry.timestamp >= entry.ttlMs) {
+      fetchCache.delete(k);
+    }
   }
 
   return data;
 }
 
-async function fetchAndAnalyze(params: FetchParams): Promise<FetchedData> {
+/**
+ * The age of the oldest data in a response. Portal post lists have their own
+ * cache, so they can be older than the call that used them.
+ */
+function oldestFetch(portals: ProductLiftClient[]): string {
+  const times = portals.map((c) => c.postsFetchedAt).filter((t) => t !== null);
+  return new Date(Math.min(Date.now(), ...times)).toISOString();
+}
+
+async function fetchAndAnalyze(params: FetchParams, config: ThemesConfig): Promise<FetchedData> {
   const piiCategories = new Set<string>();
-  const warnings: string[] = [];
+  // A source with a broken setting is left out entirely, so say why.
+  const warnings: string[] = configErrors();
   if (!helpscout) {
     // The methodology reads "votes with zero tickets" as a want, not a need.
     // Without a ticket source that zero means "not measured", so say so.
@@ -507,14 +598,7 @@ async function fetchAndAnalyze(params: FetchParams): Promise<FetchedData> {
 
   // Fetch every source independently — one failing doesn't block the others
   const [hsResult, plResult, cbResult] = await Promise.allSettled([
-    helpscout
-      ? helpscout
-          .fetchConversations({
-            timeframeDays: params.timeframe_days,
-            mailboxId: params.mailbox_id,
-          })
-          .then((convs) => convs.map((c) => formatConversation(c, piiCategories)))
-      : Promise.resolve([]),
+    fetchHelpScout(params, piiCategories),
     fetchProductLift(params, piiCategories),
     fetchChatbase(params, piiCategories),
   ]);
@@ -577,7 +661,6 @@ async function fetchAndAnalyze(params: FetchParams): Promise<FetchedData> {
     productliftPartial ||
     chatbasePartial;
 
-  const config = loadThemesConfig();
   const analysis = analyzeFeedback(conversations, featureRequests, config, deflected);
 
   const dataSources = [
@@ -599,12 +682,13 @@ async function fetchAndAnalyze(params: FetchParams): Promise<FetchedData> {
     featureRequests,
     deflected,
     analysis,
+    themesKey: JSON.stringify(config),
     piiCategoriesRedacted: [...piiCategories],
     dataSources,
     warnings,
     fetchFailed,
     partialFailure,
-    fetchedAt: new Date().toISOString(),
+    fetchedAt: oldestFetch(filterClientsByPortal(params.portal_name)),
   };
 }
 
@@ -686,16 +770,16 @@ interface AnalysisFilterArgs {
 async function fetchForTool(
   args: AnalysisFilterArgs
 ): Promise<{ data: FetchedData; resolvedMailboxId: string | undefined }> {
-  const resolvedMailboxId = await resolveMailboxId(args.mailbox_name, args.mailbox_id);
+  const mailbox = await resolveMailboxId(args.mailbox_name, args.mailbox_id);
+  const resolvedMailboxId = mailbox.mailbox_id;
   const cached = await cachedFetchAndAnalyze({
     timeframe_days: args.timeframe_days,
     top_voted_limit: args.top_voted_limit,
     include_comments: args.include_comments,
-    // An ignored mailbox filter must not fork the cache entry.
-    mailbox_id: helpscout ? resolvedMailboxId : undefined,
     portal_name: args.portal_name,
     agent_name: args.agent_name,
     source_filter: args.source_filter,
+    ...mailbox,
   });
 
   // Same reasoning as portal_name and agent_name: don't let a filter look
@@ -781,9 +865,10 @@ server.registerTool("synthesize_feedback", {
               detail_level,
               // Like source_filter below: only echo a filter that applied.
               mailbox_id: helpscout ? (resolvedMailboxId ?? null) : null,
-              mailbox_name: helpscout ? (mailbox_name ?? null) : null,
+              // An id wins over a name, so the name didn't apply.
+              mailbox_name: helpscout && !mailbox_id ? (mailbox_name ?? null) : null,
               portal_name: portal_name ?? "all",
-              agent_name: agent_name ?? (chatbaseClients.length > 0 ? "all" : null),
+              agent_name: chatbaseClients.length > 0 ? (agent_name ?? "all") : null,
               // Only claim a filter when there is a Chatbase leg it applies to —
               // when unconfigured, fetchChatbase warns and this reads null.
               source_filter: chatbaseClients.length > 0 ? (source_filter ?? "all") : null,
@@ -958,7 +1043,7 @@ server.registerTool("generate_product_plan", {
     "ProductLift feature requests, and Chatbase AI support agent conversations. Optionally " +
     "accepts business metrics from other MCP servers (Metabase, GA, etc.) via kpi_context to " +
     "inform prioritization. References the pm-copilot://methodology resource for planning " +
-    "framework. Returns top priorities with evidence, customer quotes, and recommended actions. " +
+    "framework. Returns top priorities with evidence and customer quotes. " +
     "Use synthesize_feedback instead for the underlying theme analysis without plan framing. " +
     `HelpScout: ${describeHelpScout()}. Configured portals: ${describePortals()}. ` +
     `Configured Chatbase agents: ${describeAgents()}`,
@@ -1036,13 +1121,15 @@ server.registerTool("generate_product_plan", {
                     ? "support conversation summaries (subject + preview, not full message bodies)"
                     : "SKIPPED (not configured)",
                   timeframe_days,
-                  mailbox_filter: mailbox_name ?? mailbox_id ?? "all",
+                  mailbox_filter: mailbox_id ?? mailbox_name ?? "all",
                   fields_sent: ["subject (PII-scrubbed)", "preview snippet (PII-scrubbed)", "tags", "status", "created/closed timestamps", "thread count"],
                   fields_NOT_sent: ["customer email (always redacted)", "full thread/message bodies (never fetched)", "attachments"],
                 },
                 productlift: {
                   will_fetch: portalConfigs.length === 0
                     ? "SKIPPED (not configured)"
+                    : filteredPortals.length === 0
+                      ? `SKIPPED (no portal named "${portal_name}")`
                     : include_comments
                       ? "feature request posts plus comment text (include_comments: true)"
                       : "feature request posts (comment text is NOT fetched; set include_comments to add it)",
@@ -1066,9 +1153,11 @@ server.registerTool("generate_product_plan", {
                   ],
                 },
                 chatbase: {
-                  will_fetch: chatbaseClients.length > 0
-                    ? "AI support agent conversations, customer turns only"
-                    : "SKIPPED (not configured)",
+                  will_fetch: chatbaseClients.length === 0
+                    ? "SKIPPED (not configured)"
+                    : filteredAgents.length === 0
+                      ? `SKIPPED (no agent named "${agent_name}")`
+                      : "AI support agent conversations, customer turns only",
                   agents: filteredAgents,
                   // Only meaningful when the Chatbase fetch actually runs.
                   ...(chatbaseClients.length > 0 && {
@@ -1171,6 +1260,8 @@ server.registerTool("generate_product_plan", {
 
     const plan = {
       generated_at: new Date().toISOString(),
+      // Up to the cache TTL older than generated_at.
+      fetched_at: data.fetchedAt,
       methodology_version: METHODOLOGY_VERSION,
       methodology_resource: "pm-copilot://methodology",
       detail_level,
@@ -1421,6 +1512,8 @@ server.registerTool("get_feature_requests", {
     const allRequests: FeatureRequest[] = [];
     const warnings: string[] = [];
     let commentFailures = 0;
+    let failedPortals = 0;
+    let totalMatching = 0;
     const results = await Promise.allSettled(
       clients.map((client) =>
         client.fetchFeatureRequests({
@@ -1435,7 +1528,9 @@ server.registerTool("get_feature_requests", {
       if (result.status === "fulfilled") {
         allRequests.push(...result.value.requests);
         commentFailures += result.value.commentFailures;
+        totalMatching += result.value.totalMatching;
       } else {
+        failedPortals++;
         warnings.push(
           `ProductLift portal "${clients[i]?.portalName}" fetch failed: ${safeMessage(result.reason)}`
         );
@@ -1449,7 +1544,7 @@ server.registerTool("get_feature_requests", {
       );
     }
 
-    if (allRequests.length === 0 && warnings.length > 0) {
+    if (failedPortals === clients.length) {
       return {
         content: [{ type: "text" as const, text: `Error: ${warnings.join("; ")}` }],
         isError: true,
@@ -1472,7 +1567,9 @@ server.registerTool("get_feature_requests", {
               limit_per_portal: limit ?? null,
               sort: sort ?? null,
               total_feature_requests: formatted.length,
-              fetched_at: new Date().toISOString(),
+              total_matching: totalMatching,
+              truncated: formatted.length < totalMatching,
+              fetched_at: oldestFetch(clients),
               pii_scrubbing_applied: true,
               content_notice: CONTENT_NOTICE,
               pii_categories_redacted: [...piiCategories],
@@ -1514,16 +1611,7 @@ server.registerTool("list_sources", {
     }));
 
     let helpscout_mailboxes: Mailbox[] = [];
-    const warnings: string[] = [];
-    if (helpscoutConfigError) {
-      warnings.push(`HelpScout config error: ${helpscoutConfigError}`);
-    }
-    if (portalConfigError) {
-      warnings.push(`ProductLift config error: ${portalConfigError}`);
-    }
-    if (agentConfigError) {
-      warnings.push(`Chatbase config error: ${agentConfigError}`);
-    }
+    const warnings = configErrors();
     try {
       helpscout_mailboxes = helpscout ? await helpscout.fetchMailboxes() : [];
     } catch (error) {

@@ -116,7 +116,7 @@ A trimmed `synthesize_feedback` response at `summary` detail. Values are illustr
         "self_serve_failure_rate": 0.41,
         "representative_quotes": [
           "[Support ticket] \"Double-booked slots again after the timezone change — reach me at [EMAIL REDACTED]\"",
-          "[Feature request, 47 votes] \"Let me block buffer time between meetings\"",
+          "[Feature request, 47 votes, Planned] \"Let me block buffer time between meetings\"",
           "[AI chat, answer confidence 0.31] \"how do i stop people booking on weekends\""
         ]
       }
@@ -268,7 +268,7 @@ Details, known limitations and the reporting process: [SECURITY.md](SECURITY.md)
 
 `themes.config.json` in the repo root defines the themes. It's read at runtime, so edits don't need a rebuild. It ships with 18 themes across 12 categories; add your own to the `themes` array. Unmatched data points are mined for emerging patterns with bigram/trigram frequency.
 
-Single-word keywords match on a word boundary with an optional regular plural. Multi-word keywords also match on word boundaries. After editing, run `npm run eval` to catch keywords that fire on the wrong theme.
+Keywords match whole words, with an optional regular plural. A space in a keyword also matches a hyphen or line break, so `white label` covers "white-label". Edits apply to the next call, including to data already cached. After editing, run `npm run eval` to catch keywords that fire on the wrong theme.
 
 ## Scoring formula
 
