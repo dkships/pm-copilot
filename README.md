@@ -281,7 +281,7 @@ priority = (frequency × 0.35 + severity × 0.35 + vote_momentum × 0.30) × con
 - **Vote momentum** (0.30): proactive signals only. 80% votes, 20% comments.
 - **Convergence** (2x): applied when a theme has both reactive and proactive signals. Deflected signals don't trigger it.
 
-Requests that already shipped don't score, because their votes are for something customers now have. Each theme shows how many there are. ProductLift's API doesn't mark which statuses mean "done", so the server goes by name: Completed, Complete, Done, Shipped, Released, Launched, Live or Already available. If your portal uses other names, list them all in `themes.config.json`, which replaces the defaults: `"shipped_statuses": ["Completed", "Rolled out"]`. An empty list counts every request.
+Requests that already shipped don't score, because their votes are for something customers now have. Each theme shows how many there are. ProductLift's API doesn't mark which statuses mean "done", so the server goes by name: Completed, Complete, Done, Fixed, Shipped, Released, Launched, Live or Already available. If your portal uses other names, list them all in `themes.config.json`, which replaces the defaults: `"shipped_statuses": ["Completed", "Rolled out"]`. An empty list counts every request.
 
 Frequency and vote momentum are normalized against the top theme in the same call, so scores are relative to one analysis window. Compare rankings across calls, not raw scores.
 

@@ -4,6 +4,13 @@ All notable changes to this project are documented here. Format follows [Keep a 
 
 ## [Unreleased]
 
+## [1.10.1] — 2026-12-21
+
+### Fixed
+
+- Feature requests with the status "Fixed" now count as shipped, so they no longer score. v1.10.0
+  left the name off its built-in list. If you set `shipped_statuses` yourself, nothing changes.
+
 ## [1.10.0] — 2026-12-21
 
 Shipped requests no longer drive the ranking, so scores change and the methodology moves to v2.3.

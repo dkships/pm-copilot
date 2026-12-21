@@ -223,6 +223,7 @@ const DEFAULT_SHIPPED_STATUSES = [
   "Completed",
   "Complete",
   "Done",
+  "Fixed",
   "Shipped",
   "Released",
   "Launched",

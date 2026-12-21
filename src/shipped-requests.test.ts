@@ -30,12 +30,12 @@ const ticket = (id: number, subject: string): FormattedConversation => ({
 });
 
 describe("isShipped", () => {
-  it.each(["Completed", " shipped ", "Done ✅", "🚀 Released"])("treats %j as shipped", (status) => {
+  it.each(["Completed", " shipped ", "Done ✅", "🚀 Released", "Fixed"])("treats %j as shipped", (status) => {
     expect(isShipped(status, config)).toBe(true);
   });
 
   // A declined request is still unmet demand; "not done" must not match "done".
-  it.each([null, "Planned", "In progress", "Won't do", "Declined", "Not done"])("treats %j as open", (status) => {
+  it.each([null, "Planned", "In progress", "Won't do", "Declined", "Not done", "Won't fix", "Not fixed"])("treats %j as open", (status) => {
     expect(isShipped(status, config)).toBe(false);
   });
 
