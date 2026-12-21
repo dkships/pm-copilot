@@ -6,7 +6,7 @@
  * reference it when using generate_product_plan.
  */
 
-export const METHODOLOGY_VERSION = "2.2";
+export const METHODOLOGY_VERSION = "2.3";
 
 export const METHODOLOGY_CONTENT = `# David Kelly's Product Planning Framework v${METHODOLOGY_VERSION}
 
@@ -40,6 +40,8 @@ Severity indicators I track:
 People telling you what they want. Vote counts measure breadth (how many care?) and comments measure depth (how much do they care?). I weight votes at 80% and comments at 20%.
 
 Critical distinction: High votes with zero support tickets means it's a WANT, not a NEED. Dark mode with 50 votes but zero display tickets? Nice-to-have territory.
+
+Shipped requests don't count. Once a request is done, its votes are for something customers already have, so they add nothing to frequency, vote momentum or convergence. The count still shows on the theme. If tickets keep coming in on a theme with shipped requests, look at whether what shipped fell short. Declined requests do count: saying no doesn't make people stop wanting it.
 
 ## The Scoring Formula
 

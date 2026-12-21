@@ -36,6 +36,7 @@ import {
 } from "./chatbase.js";
 import {
   analyzeFeedback,
+  isShipped,
   loadThemesConfig,
   type AnalysisResult,
   type ThemesConfig,
@@ -394,7 +395,8 @@ async function fetchChatbase(
 
 async function fetchProductLift(
   params: FetchParams,
-  piiSink: Set<string>
+  piiSink: Set<string>,
+  config: ThemesConfig
 ): Promise<SourceLeg & { requests: FormattedFeatureRequest[]; commentFailures: number }> {
   if (portalConfigs.length === 0) {
     // Same reasoning as the Chatbase leg: don't let a filter look applied.
@@ -430,7 +432,12 @@ async function fetchProductLift(
       const posts = await client.fetchPosts();
 
       const recent = ProductLiftClient.filterRecent(posts, params.timeframe_days);
-      const topVoted = ProductLiftClient.sortByVotes(posts, params.top_voted_limit);
+      // Shipped requests get their own slots, so they can't crowd out open ones.
+      const shipped = posts.filter((p) => isShipped(p.status?.name, config));
+      const open = posts.filter((p) => !isShipped(p.status?.name, config));
+      const topVoted = [open, shipped].flatMap((group) =>
+        ProductLiftClient.sortByVotes(group, params.top_voted_limit)
+      );
 
       const seenIds = new Set<string>();
       const combined = [...recent, ...topVoted].filter((p) => {
@@ -449,9 +456,15 @@ async function fetchProductLift(
           commentFailures: 0,
         };
       }
-      const { requests, commentFailures } = await client.withComments(combined);
+      // Shipped requests don't score, so their comments aren't worth the calls.
+      const { requests, commentFailures } = await client.withComments(
+        combined.filter((p) => !isShipped(p.status?.name, config))
+      );
+      const shippedRequests = combined
+        .filter((p) => isShipped(p.status?.name, config))
+        .map((post) => ({ ...post, comments: [], portal: client.portalName }));
       return {
-        formatted: requests.map((r) => formatFeatureRequest(r, piiSink)),
+        formatted: [...requests, ...shippedRequests].map((r) => formatFeatureRequest(r, piiSink)),
         commentFailures,
       };
     })
@@ -500,7 +513,7 @@ const fetchCache = new Map<string, CacheEntry>();
 // Fetches still running, so identical calls made together share one.
 const fetchesInFlight = new Map<string, Promise<FetchedData>>();
 
-function cacheKey(params: FetchParams): string {
+function cacheKey(params: FetchParams, config: ThemesConfig): string {
   // source_filter forks the whole entry even though it only affects the
   // Chatbase leg, so slicing one window by channel re-fetches HelpScout and
   // ProductLift each time. Correctness over efficiency; per-source caching is
@@ -513,6 +526,8 @@ function cacheKey(params: FetchParams): string {
     params.include_comments,
     params.mailbox_id ?? null,
     params.helpscout_error ?? null,
+    // Decides which top-voted requests are fetched, not just how they score.
+    config.shipped_statuses ?? null,
     ...[portal_name, agent_name, source_filter].map((name) => name.toLowerCase()),
   ]);
 }
@@ -530,7 +545,7 @@ function withCurrentThemes(data: FetchedData, config: ThemesConfig): FetchedData
 async function cachedFetchAndAnalyze(params: FetchParams): Promise<FetchedData> {
   // Read first: a broken theme config should fail before any API call.
   const config = loadThemesConfig();
-  const key = cacheKey(params);
+  const key = cacheKey(params, config);
 
   const cached = fetchCache.get(key);
   if (cached && Date.now() - cached.timestamp < cached.ttlMs) {
@@ -599,7 +614,7 @@ async function fetchAndAnalyze(params: FetchParams, config: ThemesConfig): Promi
   // Fetch every source independently — one failing doesn't block the others
   const [hsResult, plResult, cbResult] = await Promise.allSettled([
     fetchHelpScout(params, piiCategories),
-    fetchProductLift(params, piiCategories),
+    fetchProductLift(params, piiCategories, config),
     fetchChatbase(params, piiCategories),
   ]);
 
@@ -710,7 +725,7 @@ const ANALYSIS_FILTERS = {
     .max(200)
     .default(50)
     .describe(
-      "Top-voted feature requests to include per portal (default: 50). " +
+      "Top-voted open feature requests to include per portal (default: 50). " +
       "Recent requests within the timeframe are always included as well."
     ),
   mailbox_id: z
@@ -1230,6 +1245,7 @@ server.registerTool("generate_product_plan", {
           total_data_points: theme.data_points.length,
           support_tickets: theme.reactive_count,
           feature_requests: theme.proactive_count,
+          ...(theme.shipped_count > 0 && { shipped_requests: theme.shipped_count }),
           ...(theme.deflected_count > 0 && {
             ai_chat_conversations: theme.deflected_count,
             self_serve_failure_rate: theme.self_serve_failure_rate,
@@ -1276,6 +1292,7 @@ server.registerTool("generate_product_plan", {
         total_signals_analyzed: data.analysis.total_data_points,
         reactive_signals: data.analysis.reactive_count,
         proactive_signals: data.analysis.proactive_count,
+        shipped_requests_excluded: data.analysis.shipped_count,
         ...(data.analysis.deflected_count > 0 && {
           deflected_signals: data.analysis.deflected_count,
         }),

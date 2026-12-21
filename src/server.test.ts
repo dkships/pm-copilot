@@ -20,7 +20,7 @@ vi.mock("dotenv", () => ({ config: () => ({}) }));
 const NOW = new Date().toISOString();
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
 
-const api = { mailboxesDown: false, betaDown: false, calls: 0 };
+const api = { mailboxesDown: false, betaDown: false, calls: 0, commentPaths: [] as string[] };
 const alphaPosts = [
   { id: "1", title: "Refund button", status: { name: "Completed" }, votes_count: 9 },
   { id: "2", title: "Dark mode", status: { name: "Open" }, votes_count: 5 },
@@ -45,6 +45,10 @@ async function fakeFetch(input: string | URL | Request): Promise<Response> {
   }
   if (url.host === "beta.test") {
     return api.betaDown ? json({ error: "down" }, 400) : json({ data: [], hasMore: false, total: 0 });
+  }
+  if (url.pathname.endsWith("/comments")) {
+    api.commentPaths.push(url.pathname);
+    return json({ data: [] });
   }
   return json({ data: alphaPosts, hasMore: false, total: alphaPosts.length, skip: 0, limit: 10 });
 }
@@ -83,7 +87,7 @@ beforeAll(async () => {
 
 beforeEach(() => {
   days++;
-  Object.assign(api, { mailboxesDown: false, betaDown: false, calls: 0 });
+  Object.assign(api, { mailboxesDown: false, betaDown: false, calls: 0, commentPaths: [] });
 });
 
 describe("analysis tools", () => {
@@ -93,7 +97,7 @@ describe("analysis tools", () => {
     const reply = await call("synthesize_feedback", { mailbox_name: "Support", timeframe_days: days });
     expect(reply.isError).toBe(false);
     expect(reply.body.warnings).toEqual(expect.arrayContaining([expect.stringMatching(/HelpScout fetch failed/)]));
-    expect((reply.body.analysis as analyzer.AnalysisResult).proactive_count).toBe(3);
+    expect((reply.body.analysis as analyzer.AnalysisResult).proactive_count).toBe(2);
   });
 
   it("still rejects a mailbox name that doesn't exist", async () => {
@@ -184,5 +188,29 @@ describe("get_feature_requests", () => {
     vi.useRealTimers();
     expect(reply.isError).toBe(false);
     expect(reply.body.warnings).toHaveLength(1);
+  });
+});
+
+// Last, because it moves the clock furthest.
+describe("shipped requests", () => {
+  it("fetches comments for open requests only", async () => {
+    alphaPosts.forEach((p) => (p.comments_count = 1));
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 15 * 60_000 }); // past the post cache
+    await call("synthesize_feedback", { timeframe_days: days, include_comments: true, portal_name: "alpha" });
+    vi.useRealTimers();
+    alphaPosts.forEach((p) => (p.comments_count = 0));
+    expect(api.commentPaths).toHaveLength(2);
+    expect(api.commentPaths.join()).not.toContain("/1/");
+  });
+
+  it("gives top-voted slots to open requests only", async () => {
+    // Every post is recent here, so age them out of the timeframe first.
+    const created = alphaPosts.map((p) => p.created_at);
+    alphaPosts.forEach((p) => (p.created_at = "2020-01-01T00:00:00Z"));
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 20 * 60_000 }); // past the post cache
+    const reply = await call("synthesize_feedback", { timeframe_days: days, top_voted_limit: 1, detail_level: "full" });
+    vi.useRealTimers();
+    alphaPosts.forEach((p, i) => (p.created_at = created[i] ?? NOW));
+    expect(reply.body.analysis).toMatchObject({ proactive_count: 1, shipped_count: 1 });
   });
 });

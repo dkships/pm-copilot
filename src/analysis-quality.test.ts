@@ -109,9 +109,9 @@ describe("representative quotes", () => {
     expect(quotes.map((q) => q.slice(1, 8))).toEqual(["Support", "Feature", "AI chat"]);
   });
 
-  it("shows a request's status, so shipped work is recognisable", () => {
-    expect(quotesFor([], [request("r", "refund button", "Completed")], [])).toEqual([
-      '[Feature request, 300 votes, Completed] "refund button"',
+  it("shows a request's status, so a declined one is recognisable", () => {
+    expect(quotesFor([], [request("r", "refund button", "Declined")], [])).toEqual([
+      '[Feature request, 300 votes, Declined] "refund button"',
     ]);
   });
 
