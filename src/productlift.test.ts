@@ -303,7 +303,7 @@ describe("ProductLiftClient resilience", () => {
       "fetch",
       vi.fn(async (input: RequestInfo | URL) =>
         String(input).includes("/comments")
-          ? json({ error: "boom" }, 500)
+          ? json({ error: "boom" }, 400)
           : json(page([post("1", 2)]))
       )
     );
@@ -404,13 +404,13 @@ describe("fetchPosts paging edge cases", () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const skip = Number(new URL(String(input)).searchParams.get("skip"));
       if (skip === 20) {
-        return respond({ error: "boom" }, 500);
+        return respond({ error: "boom" }, 400);
       }
       await new Promise((r) => setTimeout(r, 5));
       return respond({ data: postsAt(skip, 10), hasMore: true, total: 500, skip, limit: 10 });
     });
     vi.stubGlobal("fetch", fetchMock);
-    await expect(client().fetchPosts({ pageDelayMs: 0 })).rejects.toThrow(/500/);
+    await expect(client().fetchPosts({ pageDelayMs: 0 })).rejects.toThrow(/400/);
     await new Promise((r) => setTimeout(r, 100));
     expect(fetchMock.mock.calls.length).toBeLessThan(15);
   });

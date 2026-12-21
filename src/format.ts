@@ -13,6 +13,7 @@ import type {
   AnalysisResult,
   DetailLevel,
   SignalType,
+  ThemeDataPoint,
   ThemeMatch,
   FormattedConversation,
   FormattedFeatureRequest,
@@ -21,6 +22,32 @@ import type {
 import { scrubPii, scrubPiiArray } from "./pii-scrubber.js";
 
 // ── Formatting (PII scrubbing happens here) ──
+
+const ADMIN_ROLE = "admin";
+const QUOTE_MAX_CHARS = 200;
+const ELLIPSIS = "...";
+
+/** Shorten text that has already been scrubbed; cutting first could split PII. */
+function truncateText(text: string): string {
+  if (text.length <= QUOTE_MAX_CHARS) {
+    return text;
+  }
+  return text.slice(0, QUOTE_MAX_CHARS - ELLIPSIS.length) + ELLIPSIS;
+}
+
+/** Embedded newlines would let customer text add headings to a markdown plan. */
+function oneLine(text: string): string {
+  return text.replace(/\s+/g, " ").trim();
+}
+
+/** Scrub short text such as a title or label, adding what was found to the sink. */
+function scrubLine(text: string | null | undefined, piiSink: Set<string>): string {
+  const { text: scrubbed, piiCategoriesFound } = scrubPii(text ?? "");
+  for (const category of piiCategoriesFound) {
+    piiSink.add(category);
+  }
+  return oneLine(scrubbed);
+}
 
 // PII categories found while formatting are collected into an explicit
 // per-request sink (never a module global — concurrent tool calls interleave).
@@ -31,15 +58,14 @@ export function formatConversation(
   // Thread bodies are excluded by design — subject + preview carry the customer voice
   const rawMessages = [conv.preview].filter(Boolean);
   const { texts: customerMessages, piiCategoriesFound } = scrubPiiArray(rawMessages);
-  const subjectScrub = scrubPii(conv.subject ?? "");
   const previewScrub = scrubPii(conv.preview ?? "");
-  for (const cat of [...piiCategoriesFound, ...subjectScrub.piiCategoriesFound, ...previewScrub.piiCategoriesFound]) {
+  for (const cat of [...piiCategoriesFound, ...previewScrub.piiCategoriesFound]) {
     piiSink.add(cat);
   }
   return {
     id: conv.id,
     number: conv.number,
-    subject: subjectScrub.text,
+    subject: scrubLine(conv.subject, piiSink),
     status: conv.status,
     createdAt: conv.createdAt,
     closedAt: conv.closedAt,
@@ -57,12 +83,10 @@ export function formatFeatureRequest(
 ): FormattedFeatureRequest {
   // ProductLift fields can arrive null (deleted authors, empty descriptions);
   // guard them the way formatConversation guards HelpScout's.
-  const titleScrub = scrubPii(req.title ?? "");
   const descScrub = scrubPii(req.description ?? "");
   // The URL slug is built from the title, so it can carry the same PII.
   const urlScrub = scrubPii(req.url ?? "");
   for (const cat of [
-    ...titleScrub.piiCategoriesFound,
     ...descScrub.piiCategoriesFound,
     ...urlScrub.piiCategoriesFound,
   ]) {
@@ -70,17 +94,18 @@ export function formatFeatureRequest(
   }
   return {
     id: req.id,
-    title: titleScrub.text,
+    title: scrubLine(req.title, piiSink),
     description: descScrub.text,
-    status: req.status?.name ?? null,
-    category: req.category?.name ?? null,
+    status: req.status?.name ? scrubLine(req.status.name, piiSink) : null,
+    category: req.category?.name ? scrubLine(req.category.name, piiSink) : null,
     votes_count: req.votes_count ?? 0,
     comments_count: req.comments_count ?? 0,
     portal: req.portal,
     url: req.url === undefined ? undefined : urlScrub.text,
     created_at: req.created_at,
     updated_at: req.updated_at,
-    comments: (req.comments ?? []).map((c) => {
+    // Staff replies are not customer voice and can describe internal process.
+    comments: (req.comments ?? []).filter((c) => c.author?.role !== ADMIN_ROLE).map((c) => {
       const commentScrub = scrubPii(c.comment ?? "");
       for (const cat of commentScrub.piiCategoriesFound) piiSink.add(cat);
       // Commenter names are deliberately dropped — only the role leaves the
@@ -125,7 +150,7 @@ export function formatDeflectedConversation(
     id: conv.id,
     // The opening customer turn stands in for a title — Chatbase's auto-titles
     // are v2-only, and the first question is the clearer intent signal.
-    title: (customerMessages[0] ?? "").replace(/\s+/g, " ").trim(),
+    title: truncateText(oneLine(customerMessages[0] ?? "")),
     agent: agentName,
     channel: conv.source ?? "unknown",
     customerMessages,
@@ -162,32 +187,50 @@ const AGENT_RESPONSE_PATTERNS: RegExp[] = [
   /we've (identified|checked|looked|resolved|fixed|addressed|updated|escalated)/i,
   /has been (resolved|fixed|addressed|updated|escalated)/i,
   /this has been flagged/i,
-  /our (team|support|engineering|developers)/i,
+  /our (support|engineering|developers)/i,
   /i can help with that/i,
   // System / automated text
   /ai-generated draft/i,
   /your request .* could(n't| not) be created/i,
-  /powered by/i,
   // Generic support-agent phrasing
   /we're aiming to .* get back to you/i,
   /before i proceed/i,
 ];
 
+// Two patterns contain ".*", which is quadratic on long repetitive text.
+// Agent phrasing shows up early, so a prefix is enough.
+const AGENT_CHECK_MAX_CHARS = 2_000;
+
 export function isLikelyAgentResponse(text: string): boolean {
-  if (!text || text.length === 0) return true;
-  for (const pattern of AGENT_RESPONSE_PATTERNS) {
-    if (pattern.test(text)) return true;
+  if (!text) {
+    return true;
   }
-  return false;
+  const start = text.slice(0, AGENT_CHECK_MAX_CHARS);
+  return AGENT_RESPONSE_PATTERNS.some((pattern) => pattern.test(start));
 }
 
 // ── Shared response-shaping helpers ──
 
+/**
+ * An error's message, scrubbed. Error text can carry API response bodies, and
+ * MCP clients save stderr to log files, so use this for logs and output alike.
+ */
+export function safeMessage(error: unknown): string {
+  return scrubPii(error instanceof Error ? error.message : String(error)).text;
+}
+
+/**
+ * Defuse images, links and HTML in customer text placed in markdown, so a
+ * ticket can't make a rendered plan load a remote image.
+ */
+export function escapeMarkdown(text: string): string {
+  return text.replace(/\]\(/g, "]\\(").replace(/</g, "&lt;");
+}
+
 export function toErrorResult(error: unknown) {
-  const message = error instanceof Error ? error.message : "Unknown error";
-  // Error text can carry API response bodies; scrub like every other output.
+  const message = error instanceof Error ? safeMessage(error) : "Unknown error";
   return {
-    content: [{ type: "text" as const, text: scrubPii(`Error: ${message}`).text }],
+    content: [{ type: "text" as const, text: `Error: ${message}` }],
     isError: true as const,
   };
 }
@@ -239,8 +282,48 @@ export function capTitles(dataPoints: ThemeMatch["data_points"]): {
 
 // ── Quote extraction for product plans ──
 
+/** Take one from each source in turn, so tickets can't fill every quote slot. */
+function interleaveSources(dataPoints: ThemeDataPoint[]): ThemeDataPoint[] {
+  const order: SignalType[] = ["REACTIVE", "PROACTIVE", "DEFLECTED"];
+  const queues = order.map((source) => dataPoints.filter((dp) => dp.source === source));
+  const longest = Math.max(...queues.map((queue) => queue.length));
+
+  return Array.from({ length: longest }, (_, i) => queues.map((queue) => queue[i]))
+    .flat()
+    .filter((dp) => dp !== undefined);
+}
+
+function quoteChat(conv: FormattedDeflectedConversation, matchedTurn: number): string | null {
+  // role === "user" already guarantees customer voice, so the agent-text
+  // heuristics that the HelpScout path needs do not apply here.
+  const message = oneLine(conv.customerMessages[matchedTurn] ?? "");
+  if (!message) {
+    return null;
+  }
+  const confidence =
+    conv.answerConfidence === null ? "" : `, answer confidence ${conv.answerConfidence.toFixed(2)}`;
+  return `[AI chat${confidence}] "${truncateText(message)}"`;
+}
+
+function quoteTicket(conv: FormattedConversation): string | null {
+  // Prefer the customer's message; fall back to the subject. Neither, if both
+  // look like agent text: no quote beats a wrong one.
+  const text = [oneLine(conv.customerMessages[0] ?? ""), conv.subject].find(
+    (candidate) => !isLikelyAgentResponse(candidate)
+  );
+  return text ? `[Support ticket] "${truncateText(text)}"` : null;
+}
+
+function quoteRequest(req: FormattedFeatureRequest): string {
+  const comment = req.comments.find((c) => c.role !== ADMIN_ROLE)?.comment ?? "";
+  const text = isLikelyAgentResponse(comment) ? req.title : oneLine(comment);
+  // Top-voted requests of any age are included, so show if one already shipped.
+  const status = req.status ? `, ${req.status}` : "";
+  return `[Feature request, ${req.votes_count} votes${status}] "${truncateText(text)}"`;
+}
+
 export function extractQuotesForTheme(
-  themeDataPoints: Array<{ id: string; source: SignalType; title: string }>,
+  themeDataPoints: ThemeDataPoint[],
   conversationMap: Map<string, FormattedConversation>,
   featureRequestMap: Map<string, FormattedFeatureRequest>,
   maxQuotes: number = 3,
@@ -248,60 +331,29 @@ export function extractQuotesForTheme(
 ): string[] {
   const quotes: string[] = [];
 
-  for (const dp of themeDataPoints) {
-    if (quotes.length >= maxQuotes) break;
-
-    if (dp.source === "DEFLECTED") {
-      const conv = deflectedMap.get(dp.id);
-      if (!conv) continue;
-      // role === "user" already guarantees customer voice, so the agent-text
-      // heuristics that the HelpScout path needs do not apply here.
-      const msg = (conv.customerMessages[0] ?? "").replace(/\s+/g, " ").trim();
-      if (!msg) continue;
-      const truncated = msg.length > 200 ? msg.slice(0, 197) + "..." : msg;
-      const confidence =
-        conv.answerConfidence === null
-          ? ""
-          : `, answer confidence ${conv.answerConfidence.toFixed(2)}`;
-      quotes.push(`[AI chat${confidence}] "${truncated}"`);
-    } else if (dp.source === "REACTIVE") {
-      const conv = conversationMap.get(dp.id);
-      if (!conv) continue;
-
-      // Prefer customer message that isn't agent text, fall back to subject.
-      // Collapse whitespace so embedded newlines can't break markdown output.
-      const msg = (conv.customerMessages[0] ?? "").replace(/\s+/g, " ").trim();
-      if (msg && !isLikelyAgentResponse(msg)) {
-        const truncated = msg.length > 200 ? msg.slice(0, 197) + "..." : msg;
-        quotes.push(`[Support ticket] "${truncated}"`);
-      } else if (conv.subject && !isLikelyAgentResponse(conv.subject)) {
-        quotes.push(`[Support ticket] "${conv.subject}"`);
-      }
-      // Skip this data point if both are agent text — don't add a bad quote
-    } else {
-      const req = featureRequestMap.get(dp.id);
-      if (req) {
-        const customerComment = req.comments.find((c) => c.role !== "admin");
-        if (customerComment && !isLikelyAgentResponse(customerComment.comment)) {
-          const msg = customerComment.comment.replace(/\s+/g, " ").trim();
-          const truncated = msg.length > 200 ? msg.slice(0, 197) + "..." : msg;
-          quotes.push(`[Feature request, ${req.votes_count} votes] "${truncated}"`);
-        } else {
-          quotes.push(`[Feature request, ${req.votes_count} votes] "${req.title}"`);
-        }
-      }
+  for (const dp of interleaveSources(themeDataPoints)) {
+    if (quotes.length >= maxQuotes) {
+      break;
+    }
+    const chat = deflectedMap.get(dp.id);
+    const ticket = conversationMap.get(dp.id);
+    const request = featureRequestMap.get(dp.id);
+    const quote =
+      (chat && quoteChat(chat, dp.matched_turn ?? 0)) ||
+      (ticket && quoteTicket(ticket)) ||
+      (request && quoteRequest(request));
+    if (quote) {
+      quotes.push(quote);
     }
   }
 
-  // If we couldn't find enough clean quotes, note it
-  if (quotes.length === 0) {
-    quotes.push("No direct customer quote available");
-  }
-
-  return quotes;
+  return quotes.length > 0 ? quotes : ["No direct customer quote available"];
 }
 
 // ── Detail level trimming ──
+
+// From here up, most scored chats got a low-confidence answer.
+const SELF_SERVE_WEAK_RATE = 0.5;
 
 export function buildEvidenceSummary(theme: ThemeMatch): string {
   // deflected_count is tolerated as absent — an analysis produced before the
@@ -314,13 +366,18 @@ export function buildEvidenceSummary(theme: ThemeMatch): string {
   if (deflectedCount > 0) parts.push(`${deflectedCount} AI chat conversations`);
   let summary = `${total} signals (${parts.join(", ")}).`;
   if (theme.convergent) {
-    summary += " Convergent — appears in both support and feature requests (2x priority boost).";
+    summary += " Convergent: appears in both support and feature requests (2x priority boost).";
   }
   if (theme.self_serve_failure_rate != null && deflectedCount > 0) {
+    const scored = theme.scored_chat_count;
     const failPct = Math.round(theme.self_serve_failure_rate * 100);
     summary +=
-      ` The AI agent answered with low confidence in ${failPct}% of those chats` +
-      " — customers ask about this and self-serve often does not resolve it.";
+      ` The AI agent answered with low confidence in ${failPct}% of the ${scored} ` +
+      `chat${scored === 1 ? "" : "s"} with a confidence score`;
+    summary +=
+      theme.self_serve_failure_rate >= SELF_SERVE_WEAK_RATE
+        ? ", so self-serve often does not resolve it."
+        : ".";
   }
   return summary;
 }
@@ -362,6 +419,7 @@ export function trimAnalysisForDetail(
         deflected_count: theme.deflected_count,
         self_serve_failure_rate: theme.self_serve_failure_rate,
         mean_answer_confidence: theme.mean_answer_confidence,
+        scored_chat_count: theme.scored_chat_count,
       }),
       evidence_summary: buildEvidenceSummary(theme),
       representative_quotes: quotes,
@@ -453,17 +511,6 @@ export interface ThemeEvidence {
   counts: { tickets: number; feature_requests: number; chats: number };
   truncated: boolean;
   evidence: EvidenceRecord[];
-}
-
-// A chat's opening message is free text of any length; cap it like a quote.
-const EVIDENCE_TEXT_MAX_CHARS = 200;
-const ELLIPSIS = "...";
-
-function truncateText(text: string): string {
-  if (text.length <= EVIDENCE_TEXT_MAX_CHARS) {
-    return text;
-  }
-  return text.slice(0, EVIDENCE_TEXT_MAX_CHARS - ELLIPSIS.length) + ELLIPSIS;
 }
 
 const EVIDENCE_TYPE_BY_SOURCE: Record<Exclude<EvidenceSource, "all">, EvidenceRecord["type"]> = {

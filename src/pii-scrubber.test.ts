@@ -196,6 +196,8 @@ describe("scrubPii hardening", () => {
     const hostile = "a.".repeat(20_000);
     const start = performance.now();
     scrubPii(hostile);
-    expect(performance.now() - start).toBeLessThan(250);
+    // The quadratic version takes many seconds here, so a loose limit still
+    // catches it without failing on a busy machine.
+    expect(performance.now() - start).toBeLessThan(1_500);
   });
 });

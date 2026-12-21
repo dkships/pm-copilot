@@ -1,10 +1,11 @@
+import { assertHeaderSafe, errorBody, request, sleep } from "./http.js";
+
 const PAGE_DELAY_MS = 250;
 const REQUEST_TIMEOUT_MS = 30_000;
 const PAGE_SIZE = 10; // API max per request
 // Backstop against an endpoint that keeps reporting hasMore: 500 pages is
 // 5,000 posts, far beyond any real portal.
 const MAX_PAGES = 500;
-const MAX_429_RETRIES = 3;
 const RETRY_BACKOFF_MS = 2_000;
 // ProductLift allows 120 requests per 60s window (x-ratelimit-limit) and
 // asks for up to the rest of the window on a 429. Longer than one window
@@ -13,7 +14,6 @@ const MAX_RETRY_WAIT_MS = 60_000;
 // The raw post list doesn't depend on any tool parameter (date and vote
 // filtering run client-side), so one download serves every call for a while.
 const POSTS_CACHE_TTL_MS = 5 * 60 * 1000;
-const HTTP_TOO_MANY_REQUESTS = 429;
 // Requests in flight per portal, for both post pages and comments. Sequential
 // fetching took 33s to page a 544-post portal and pushed an analysis with
 // comments past the 60s MCP client timeout. 429s are retried if this runs
@@ -80,6 +80,11 @@ export interface FeatureRequestsResult {
   commentFailures: number;
 }
 
+export interface FeatureRequestsPage extends FeatureRequestsResult {
+  // Posts that passed the status filter, before the limit.
+  totalMatching: number;
+}
+
 export type FeatureSort = "votes" | "recent";
 
 export interface FeatureRequestOptions {
@@ -96,8 +101,6 @@ export interface FetchPostsOptions {
   maxPages?: number;
   pageDelayMs?: number;
 }
-
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
  * Map over items with at most `limit` calls in flight; results keep input
@@ -134,6 +137,7 @@ async function mapConcurrent<T, R>(
 export class ProductLiftClient {
   private portal: PortalConfig;
   private postsCache: { posts: PostSummary[]; fetchedAt: number } | null = null;
+  private postsInFlight: Promise<PostSummary[]> | null = null;
 
   constructor(portal: PortalConfig) {
     this.portal = portal;
@@ -141,6 +145,11 @@ export class ProductLiftClient {
 
   get portalName(): string {
     return this.portal.name;
+  }
+
+  /** When the post list in use was downloaded, in epoch ms; null before that. */
+  get postsFetchedAt(): number | null {
+    return this.postsCache?.fetchedAt ?? null;
   }
 
   static filterRecent(posts: PostSummary[], sinceDaysAgo: number): PostSummary[] {
@@ -168,8 +177,7 @@ export class ProductLiftClient {
 
   private async apiGet<T>(
     path: string,
-    params?: Record<string, string>,
-    retryCount = 0
+    params?: Record<string, string>
   ): Promise<T> {
     const url = new URL(`${this.portal.baseUrl}${path}`);
     if (params) {
@@ -178,32 +186,25 @@ export class ProductLiftClient {
       }
     }
 
-    const res = await fetch(url.toString(), {
-      headers: {
-        Authorization: `Bearer ${this.portal.apiKey}`,
-        Accept: "application/json",
+    const res = await request(
+      url.toString(),
+      {
+        headers: {
+          Authorization: `Bearer ${this.portal.apiKey}`,
+          Accept: "application/json",
+        },
       },
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-    });
-
-    // Honour Retry-After when present, otherwise back off exponentially.
-    if (res.status === HTTP_TOO_MANY_REQUESTS && retryCount < MAX_429_RETRIES) {
-      const retryAfterSecs = Number(res.headers.get("retry-after"));
-      const waitMs =
-        Number.isFinite(retryAfterSecs) && retryAfterSecs > 0
-          ? retryAfterSecs * 1000
-          : RETRY_BACKOFF_MS * 2 ** retryCount;
-      if (waitMs > MAX_RETRY_WAIT_MS) {
-        throw new Error(
-          `ProductLift rate limit for ${this.portal.name}: asked to wait ${Math.round(waitMs / 1000)}s`
-        );
+      {
+        service: `ProductLift portal "${this.portal.name}"`,
+        path,
+        timeoutMs: REQUEST_TIMEOUT_MS,
+        rateLimitBackoffMs: RETRY_BACKOFF_MS,
+        maxRetryWaitMs: MAX_RETRY_WAIT_MS,
       }
-      await sleep(waitMs);
-      return this.apiGet(path, params, retryCount + 1);
-    }
+    );
 
     if (res.status === 401 || res.status === 403) {
-      const text = await res.text();
+      const text = await errorBody(res);
       throw new Error(
         `ProductLift auth failed (${res.status}) for portal "${this.portal.name}": ` +
         `Check API key in .env. ${text}`
@@ -211,7 +212,7 @@ export class ProductLiftClient {
     }
 
     if (!res.ok) {
-      const text = await res.text();
+      const text = await errorBody(res);
       throw new Error(
         `ProductLift API error (${res.status}) for ${this.portal.name} on ${path}: ${text}`
       );
@@ -225,6 +226,17 @@ export class ProductLiftClient {
       return this.postsCache.posts;
     }
 
+    // Tool calls that overlap share one download; two at once would nearly
+    // use up the portal's rate limit.
+    // Expired: drop it, so a failed download can't leave its date behind.
+    this.postsCache = null;
+    this.postsInFlight ??= this.downloadPosts(options).finally(() => {
+      this.postsInFlight = null;
+    });
+    return this.postsInFlight;
+  }
+
+  private async downloadPosts(options: FetchPostsOptions): Promise<PostSummary[]> {
     const maxPages = options.maxPages ?? MAX_PAGES;
     const pageDelayMs = options.pageDelayMs ?? PAGE_DELAY_MS;
 
@@ -321,7 +333,7 @@ export class ProductLiftClient {
     return res.data ? [res.data] : [];
   }
 
-  async fetchFeatureRequests(options: FeatureRequestOptions): Promise<FeatureRequestsResult> {
+  async fetchFeatureRequests(options: FeatureRequestOptions): Promise<FeatureRequestsPage> {
     let posts = await this.fetchPosts();
 
     // Filter, sort and limit BEFORE the comment-fetch loop so dropped posts
@@ -332,7 +344,8 @@ export class ProductLiftClient {
       posts = posts.filter((p) => p.status?.name?.toLowerCase() === status.toLowerCase());
     }
 
-    const limit = options.limit ?? posts.length;
+    const totalMatching = posts.length;
+    const limit = options.limit ?? totalMatching;
     if (options.sort === "votes") {
       posts = ProductLiftClient.sortByVotes(posts, limit);
     } else if (options.sort === "recent") {
@@ -342,11 +355,12 @@ export class ProductLiftClient {
     }
 
     if (options.includeComments) {
-      return this.withComments(posts);
+      return { ...(await this.withComments(posts)), totalMatching };
     }
     return {
       requests: posts.map((post) => ({ ...post, comments: [], portal: this.portal.name })),
       commentFailures: 0,
+      totalMatching,
     };
   }
 
@@ -378,6 +392,22 @@ export class ProductLiftClient {
 }
 
 /**
+ * Check a portal URL and drop trailing slashes. The API key goes out as a
+ * bearer token, so plain http is refused. The error must not echo the entry.
+ */
+function parsePortalUrl(url: string, variable: string): string {
+  if (!URL.canParse(url) || new URL(url).protocol !== "https:") {
+    throw new Error(`Invalid portal URL in ${variable}: it must start with https://`);
+  }
+  // list_sources returns this URL, so it can't carry a password.
+  const { username, password } = new URL(url);
+  if (username || password) {
+    throw new Error(`Invalid portal URL in ${variable}: remove the username or password`);
+  }
+  return url.replace(/\/+$/, "");
+}
+
+/**
  * Parse portal configs from environment variables.
  * Format: PRODUCTLIFT_PORTALS="name1|url1|key1,name2|url2|key2"
  * Or single portal: PRODUCTLIFT_PORTAL_URL + PRODUCTLIFT_API_KEY + PRODUCTLIFT_PORTAL_NAME
@@ -385,7 +415,8 @@ export class ProductLiftClient {
 export function parsePortalConfigs(): PortalConfig[] {
   const portals = process.env.PRODUCTLIFT_PORTALS;
   if (portals) {
-    return portals.split(",").map((entry, index) => {
+    const entries = portals.split(",").filter((entry) => entry.trim());
+    return entries.map((entry, index) => {
       const parts = entry.trim().split("|");
       const name = parts[0]?.trim();
       const baseUrl = parts[1]?.trim();
@@ -399,18 +430,27 @@ export function parsePortalConfigs(): PortalConfig[] {
             'Expected "name|url|key" per entry.'
         );
       }
-      return { name, baseUrl: baseUrl.replace(/\/$/, ""), apiKey };
+      const source = `PRODUCTLIFT_PORTALS entry ${index + 1}`;
+      assertHeaderSafe(apiKey, source);
+      return { name, baseUrl: parsePortalUrl(baseUrl, source), apiKey };
     });
   }
 
   // Fall back to single portal config
-  const url = process.env.PRODUCTLIFT_PORTAL_URL;
-  const key = process.env.PRODUCTLIFT_API_KEY;
-  const name = process.env.PRODUCTLIFT_PORTAL_NAME ?? "default";
+  const url = process.env.PRODUCTLIFT_PORTAL_URL?.trim();
+  const key = process.env.PRODUCTLIFT_API_KEY?.trim();
+  const name = process.env.PRODUCTLIFT_PORTAL_NAME?.trim() || "default";
 
   if (url && key) {
-    return [{ name, baseUrl: url.replace(/\/$/, ""), apiKey: key }];
+    assertHeaderSafe(key, "PRODUCTLIFT_API_KEY");
+    return [{ name, baseUrl: parsePortalUrl(url, "PRODUCTLIFT_PORTAL_URL"), apiKey: key }];
+  }
+  if (!url && !key) {
+    return [];
   }
 
-  return [];
+  const missing = url ? "PRODUCTLIFT_API_KEY" : "PRODUCTLIFT_PORTAL_URL";
+  throw new Error(
+    `${missing} is missing; set both PRODUCTLIFT_PORTAL_URL and PRODUCTLIFT_API_KEY, or neither.`
+  );
 }

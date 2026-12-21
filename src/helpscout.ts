@@ -1,34 +1,29 @@
-import { URL, URLSearchParams } from "node:url";
+import { errorBody, request, sleep } from "./http.js";
 
-const BASE_URL = "https://api.helpscout.net/v2";
-const TOKEN_URL = `${BASE_URL}/oauth2/token`;
+const BASE_URL = "https://api.helpscout.net";
+const TOKEN_PATH = "/v2/oauth2/token";
+const MAILBOXES_PATH = "/v2/mailboxes";
+// The v2 list endpoint is removed on 2027-03-01:
+// https://developer.helpscout.com/mailbox-api/endpoints/conversations/list-v3/
+const CONVERSATIONS_PATH = "/v3/conversations";
+// Every status except spam, which isn't customer signal.
+const CONVERSATION_STATUSES = "active,pending,closed";
 
 // Rate limit: 200 req/min. We stay under 170 to be safe.
 const RATE_LIMIT_WINDOW_MS = 60_000;
 const MAX_REQUESTS_PER_WINDOW = 170;
 const PAGE_DELAY_MS = 250;
 const REQUEST_TIMEOUT_MS = 45_000;
-const MAX_429_RETRIES = 3;
 const RETRY_BACKOFF_MS = 15_000;
 // A retry wait beyond one rate-limit window means something is off; fail
 // fast rather than hang the tool call.
 const MAX_RETRY_WAIT_MS = RATE_LIMIT_WINDOW_MS;
-const MAX_SERVER_ERROR_RETRIES = 2;
-const SERVER_ERROR_BACKOFF_MS = 2_000;
 const HTTP_UNAUTHORIZED = 401;
 const HTTP_FORBIDDEN = 403;
-const HTTP_TOO_MANY_REQUESTS = 429;
-const HTTP_SERVER_ERROR = 500;
 
-interface RetryState {
-  rateLimited: number;
-  serverErrors: number;
-  // One fresh token per request: a token can expire between the cache check
-  // and the call, but a second 401 means the credentials are bad.
-  reauthenticated: boolean;
-}
-
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+// A token can expire between the cache check and the call, so one 401 earns a
+// fresh token. A second means the credentials are bad.
+type AuthAttempt = "first" | "reauthenticated";
 
 interface TokenState {
   accessToken: string;
@@ -40,6 +35,11 @@ interface PageInfo {
   totalPages: number;
   number: number;
   size: number;
+}
+
+interface ConversationsPage {
+  _embedded?: { conversations?: ConversationSummary[] };
+  _links?: { next?: { href: string } };
 }
 
 interface ConversationSummary {
@@ -89,20 +89,23 @@ export class HelpScoutClient {
       return this.token.accessToken;
     }
 
-    const res = await fetch(TOKEN_URL, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        grant_type: "client_credentials",
-        client_id: this.appId,
-        client_secret: this.appSecret,
-      }),
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-    });
+    const res = await request(
+      `${BASE_URL}${TOKEN_PATH}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          grant_type: "client_credentials",
+          client_id: this.appId,
+          client_secret: this.appSecret,
+        }),
+      },
+      this.requestPolicy(TOKEN_PATH)
+    );
 
     if (!res.ok) {
-      const text = await res.text();
-      if (res.status === 401 || res.status === 403) {
+      const text = await errorBody(res);
+      if (res.status === HTTP_UNAUTHORIZED || res.status === HTTP_FORBIDDEN) {
         throw new Error(
           `HelpScout auth failed (${res.status}): Check HELPSCOUT_APP_ID and HELPSCOUT_APP_SECRET in .env. ${text}`
         );
@@ -133,64 +136,41 @@ export class HelpScoutClient {
     if (this.requestTimestamps.length >= MAX_REQUESTS_PER_WINDOW) {
       const oldestInWindow = this.requestTimestamps[0] ?? now;
       const waitMs = RATE_LIMIT_WINDOW_MS - (now - oldestInWindow) + 100;
-      await new Promise((resolve) => setTimeout(resolve, waitMs));
+      await sleep(waitMs);
     }
 
     this.requestTimestamps.push(Date.now());
   }
 
+  private requestPolicy(path: string) {
+    return {
+      service: "HelpScout",
+      path,
+      timeoutMs: REQUEST_TIMEOUT_MS,
+      rateLimitBackoffMs: RETRY_BACKOFF_MS,
+      maxRetryWaitMs: MAX_RETRY_WAIT_MS,
+    };
+  }
+
   private async apiGet<T>(
     path: string,
-    params?: Record<string, string>,
-    retry: RetryState = { rateLimited: 0, serverErrors: 0, reauthenticated: false }
+    params: Record<string, string>,
+    auth: AuthAttempt = "first"
   ): Promise<T> {
-    await this.rateLimit();
     const token = await this.authenticate();
-
-    const url = new URL(`${BASE_URL}${path}`);
-    if (params) {
-      url.search = new URLSearchParams(params).toString();
-    }
-
-    const res = await fetch(url.toString(), {
-      headers: { Authorization: `Bearer ${token}` },
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-    });
-
-    if (res.status === HTTP_TOO_MANY_REQUESTS) {
-      const retryCount = retry.rateLimited;
-      if (retryCount >= MAX_429_RETRIES) {
-        throw new Error(
-          `HelpScout rate limit exceeded on ${path} after ${MAX_429_RETRIES} retries`
-        );
-      }
-      // Honour the retry-after header if present, else exponential backoff.
-      // HelpScout sends X-RateLimit-Retry-After (not standard Retry-After):
-      // https://developer.helpscout.com/mailbox-api/overview/rate-limiting/
-      const retryAfterHeader =
-        res.headers.get("x-ratelimit-retry-after") ??
-        res.headers.get("retry-after");
-      const retryAfterSecs = Number(retryAfterHeader);
-      const retryAfterMs =
-        retryAfterHeader && Number.isFinite(retryAfterSecs) && retryAfterSecs > 0
-          ? retryAfterSecs * 1000
-          : RETRY_BACKOFF_MS * Math.pow(2, retryCount);
-      if (retryAfterMs > MAX_RETRY_WAIT_MS) {
-        throw new Error(
-          `HelpScout rate limit on ${path}: asked to wait ${Math.round(retryAfterMs / 1000)}s`
-        );
-      }
-      await sleep(retryAfterMs);
-      return this.apiGet(path, params, { ...retry, rateLimited: retryCount + 1 });
-    }
+    const res = await request(
+      `${BASE_URL}${path}?${new URLSearchParams(params)}`,
+      { headers: { Authorization: `Bearer ${token}` } },
+      { ...this.requestPolicy(path), beforeAttempt: () => this.rateLimit() }
+    );
 
     if (res.status === HTTP_UNAUTHORIZED || res.status === HTTP_FORBIDDEN) {
       // Token may have expired — clear the cache and retry once with a fresh one
       this.token = null;
-      if (res.status === HTTP_UNAUTHORIZED && !retry.reauthenticated) {
-        return this.apiGet(path, params, { ...retry, reauthenticated: true });
+      if (res.status === HTTP_UNAUTHORIZED && auth === "first") {
+        return this.apiGet(path, params, "reauthenticated");
       }
-      const text = await res.text();
+      const text = await errorBody(res);
       // The token endpoint accepted the app's credentials moments ago, so a
       // 403 here is about the account, not the keys: rotating the secret
       // won't help.
@@ -206,15 +186,8 @@ export class HelpScoutClient {
       );
     }
 
-    // A transient 5xx mid-pagination would otherwise discard every page
-    // already fetched.
-    if (res.status >= HTTP_SERVER_ERROR && retry.serverErrors < MAX_SERVER_ERROR_RETRIES) {
-      await sleep(SERVER_ERROR_BACKOFF_MS * 2 ** retry.serverErrors);
-      return this.apiGet(path, params, { ...retry, serverErrors: retry.serverErrors + 1 });
-    }
-
     if (!res.ok) {
-      const text = await res.text();
+      const text = await errorBody(res);
       throw new Error(`HelpScout API error (${res.status}) on ${path}: ${text}`);
     }
 
@@ -222,34 +195,27 @@ export class HelpScoutClient {
   }
 
   private async fetchConversationsPage(
-    query: string,
-    mailboxId: string | undefined,
-    page: number
-  ): Promise<{
-    conversations: ConversationSummary[];
-    page: PageInfo;
-  }> {
-    const params: Record<string, string> = {
-      query: `(${query})`,
-      status: "all",
-      sortField: "createdAt",
-      sortOrder: "desc",
-      page: String(page),
-    };
+    params: Record<string, string>
+  ): Promise<{ conversations: ConversationSummary[]; nextCursor: string | null }> {
+    const page = await this.apiGet<ConversationsPage>(CONVERSATIONS_PATH, params);
 
-    if (mailboxId) {
-      params.mailbox = mailboxId;
+    // A 200 with neither key is an error body; treating it as an empty page
+    // would end paging early and pass off a partial list as complete.
+    if (!page._embedded && !page._links) {
+      throw new Error("HelpScout returned a malformed conversation list");
     }
 
-    const data = await this.apiGet<{
-      _embedded?: { conversations: ConversationSummary[] };
-      page: PageInfo;
-    }>("/conversations", params);
-
-    return {
-      conversations: data._embedded?.conversations ?? [],
-      page: data.page,
-    };
+    // Keep only the cursor from the next link, so the token is never sent to
+    // a host named in a response.
+    const next = page._links?.next?.href;
+    // A raw "+" would be read as a space and corrupt a base64 cursor.
+    const nextCursor = next
+      ? new URL(next.replace(/\+/g, "%2B"), BASE_URL).searchParams.get("cursor")
+      : null;
+    if (next && !nextCursor) {
+      throw new Error("HelpScout returned a next page without a cursor; stopped paging");
+    }
+    return { conversations: page._embedded?.conversations ?? [], nextCursor };
   }
 
   /**
@@ -264,7 +230,7 @@ export class HelpScoutClient {
       this.apiGet<{
         _embedded?: { mailboxes: Array<{ id: number; name: string }> };
         page: PageInfo;
-      }>("/mailboxes", { page: String(page) });
+      }>(MAILBOXES_PATH, { page: String(page) });
 
     const mailboxes: Mailbox[] = [];
     const first = await fetchPage(1);
@@ -274,7 +240,7 @@ export class HelpScoutClient {
 
     const totalPages = first.page?.totalPages ?? 1;
     for (let page = 2; page <= totalPages; page++) {
-      await new Promise((resolve) => setTimeout(resolve, PAGE_DELAY_MS));
+      await sleep(PAGE_DELAY_MS);
       const next = await fetchPage(page);
       for (const m of next._embedded?.mailboxes ?? []) {
         mailboxes.push({ id: m.id, name: m.name });
@@ -288,30 +254,29 @@ export class HelpScoutClient {
   async fetchConversations(options: FetchOptions): Promise<Conversation[]> {
     const since = new Date();
     since.setDate(since.getDate() - options.timeframeDays);
-    const sinceISO = since.toISOString();
-    const nowISO = new Date().toISOString();
-    const query = `createdAt:[${sinceISO} TO ${nowISO}]`;
+    const params: Record<string, string> = {
+      status: CONVERSATION_STATUSES,
+      // The documented format has no milliseconds.
+      createdSince: since.toISOString().replace(/\.\d+Z$/, "Z"),
+      ...(options.mailboxId ? { inboxId: options.mailboxId } : {}),
+    };
 
-    // Fetch first page to get total count
-    const firstPage = await this.fetchConversationsPage(
-      query,
-      options.mailboxId,
-      1
-    );
-    const allConversations: ConversationSummary[] = [
-      ...firstPage.conversations,
-    ];
-    const totalPages = firstPage.page.totalPages;
+    // v3 pages by cursor and reports no total, so pages come one at a time.
+    const allConversations: ConversationSummary[] = [];
+    const seenCursors = new Set<string>();
+    let cursor: string | null = null;
+    do {
+      const page = await this.fetchConversationsPage(cursor ? { ...params, cursor } : params);
+      allConversations.push(...page.conversations);
 
-    // Fetch remaining pages
-    for (let page = 2; page <= totalPages; page++) {
-      const result = await this.fetchConversationsPage(
-        query,
-        options.mailboxId,
-        page
-      );
-      allConversations.push(...result.conversations);
-    }
+      cursor = page.nextCursor;
+      if (cursor && seenCursors.has(cursor)) {
+        throw new Error("HelpScout repeated a page cursor; stopped paging");
+      }
+      if (cursor) {
+        seenCursors.add(cursor);
+      }
+    } while (cursor);
 
     // Thread bodies are never fetched — excluded by design (avoids N+1 API
     // calls and keeps raw message content out of the pipeline). The list

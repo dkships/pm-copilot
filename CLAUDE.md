@@ -57,7 +57,7 @@ which surfaces as a warning rather than failing the analysis.
 ## Conventions
 
 - Use `registerTool` / `registerResource` for MCP registration (not deprecated `.tool()`)
-- All API clients go in their own module (e.g., `helpscout.ts`, `productlift.ts`, `chatbase.ts`)
+- All API clients go in their own module (e.g., `helpscout.ts`, `productlift.ts`, `chatbase.ts`) and send requests through `http.ts`, which owns timeouts, retries and error text
 - Return raw structured data from tools — let the LLM do the synthesis
 - Handle errors gracefully with `isError: true` responses; partial failures return data from the working source plus a `warnings` array
 - No `any` types — API responses use `as T` casts at API boundaries

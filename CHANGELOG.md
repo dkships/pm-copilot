@@ -4,6 +4,62 @@ All notable changes to this project are documented here. Format follows [Keep a 
 
 ## [Unreleased]
 
+## [1.9.0] — 2026-12-21
+
+HelpScout's list API moves to v3 ahead of a shutdown, and several ways PII could get past the
+scrubber are closed. Upgrade if you use HelpScout or handle payment-related support.
+
+### Security
+
+- A card number followed by its expiry date or CVV is now redacted. The scrubber used to read the
+  extra digits as part of the card, fail the checksum and leave the number in place. The same goes
+  for a card that follows another four-digit number, as in "order 1234 4111 ...".
+- Also redacted now: UK numbers such as `+44 2079 460958`, which read as a year; emails with
+  accented letters or apostrophes; phone numbers with extensions, slashes or spaced dashes; SSNs
+  with dots; and any of these written with common HTML entities, inline tags, Unicode dashes or
+  zero-width characters.
+- `get_feature_requests` no longer returns staff comments. The docs already said it didn't.
+- Error text is scrubbed before it is logged to stderr, not only before it is returned.
+- Responses, and the server's MCP instructions, tell the model to treat customer text as data and
+  not as instructions. Markdown links, images and HTML from customers are defused in the markdown
+  plan.
+- ProductLift portal URLs must use `https://` and can't contain a password. An API key with a line
+  break or space in it is refused without being printed.
+- Long repetitive comments could block the server for seconds in the agent-phrase check.
+- `cross-spawn`, `hono`, `zod` and `vite` updated for published advisories (#68, #72, #73, #74).
+
+### Changed
+
+- HelpScout tickets come from `GET /v3/conversations`. HelpScout removes the v2 endpoint on
+  2027-03-01, and older versions of this server will get no tickets after that. Tickets marked as
+  spam are no longer counted.
+- Quotes take one from each source before repeating one, and a chat is quoted by the message that
+  matched the theme, not its greeting. Feature request quotes show the request's status.
+- `white label` in the theme config now also matches "white-label", and keywords can end in an
+  accented letter.
+- Theme edits apply to cached data on the next call.
+- The self-serve sentence counts only chats that have a confidence score, and says self-serve falls
+  short only when at least half of them scored low. Themes carry the count as `scored_chat_count`.
+- `get_feature_requests` adds `total_matching` and `truncated`. `generate_product_plan` adds
+  `fetched_at`. `fetched_at` is now when the data was downloaded, not when it was asked for.
+- `kpi_context` is limited to 50,000 characters.
+
+### Fixed
+
+- One dropped connection, a ProductLift 5xx or a brief HelpScout sign-in failure no longer loses
+  the whole source. All three clients share one retry policy.
+- A failed mailbox lookup no longer fails the whole call; the other sources still run.
+- Identical calls made at the same time share one download.
+- Chatbase: an error page returned with status 200 is reported, not read as zero chats; a chat is
+  counted once when pages shift; and more than 10,000 chats is an error, not a silent cut.
+- Emerging themes keep contractions and accented words whole, no longer double a one-word message,
+  and are ordered by the count they show.
+- `get_feature_requests` returns an error only when every portal failed.
+- Filters that had no effect, and sources with a config error, now show up in `warnings`.
+- A stray comma or blank value in the ProductLift and Chatbase settings no longer breaks them, and
+  a mistake in `themes.config.json` is named before any data is fetched.
+- `npm run eval` fails on an empty fixture and accepts `--min-f1=0.9`.
+
 ## [1.8.0] — 2026-09-23
 
 HelpScout becomes optional.

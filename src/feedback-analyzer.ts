@@ -20,6 +20,8 @@ export interface DataPoint {
   source: SignalType;
   title: string;
   text: string; // cleaned concat of all text
+  /** A chat's customer turns, lowercased, to find which one matched a theme. */
+  turns?: string[];
   created_at: string;
   metadata: {
     tags?: string[];
@@ -31,6 +33,14 @@ export interface DataPoint {
     /** Lowest answer confidence in a deflected conversation, 0–1. */
     answer_confidence?: number | null;
   };
+}
+
+export interface ThemeDataPoint {
+  id: string;
+  source: SignalType;
+  title: string;
+  /** Chats only: index of the first customer turn that matched the theme. */
+  matched_turn?: number;
 }
 
 export interface ThemeMatch {
@@ -54,7 +64,9 @@ export interface ThemeMatch {
   self_serve_failure_rate: number | null;
   /** Mean lowest-answer-confidence across this theme's deflected conversations. */
   mean_answer_confidence: number | null;
-  data_points: Array<{ id: string; source: SignalType; title: string }>;
+  /** Deflected conversations that carry a confidence score: the rate's denominator. */
+  scored_chat_count: number;
+  data_points: ThemeDataPoint[];
 }
 
 export interface EmergingTheme {
@@ -161,23 +173,51 @@ export function loadThemesConfig(): ThemesConfig {
         "The file must exist at the project root and contain valid JSON."
     );
   }
-  if (!Array.isArray(config.themes)) {
-    throw new Error(
-      'Invalid themes.config.json: "themes" must be an array of theme definitions.'
-    );
+  return validateThemesConfig(config);
+}
+
+/**
+ * The config is hand-edited, so name the mistake. An empty keyword would
+ * otherwise match every signal, and a missing field fails far from its cause.
+ */
+export function validateThemesConfig(config: unknown): ThemesConfig {
+  const invalid = (problem: string) => new Error(`Invalid themes.config.json: ${problem}`);
+  const isFilled = (value: unknown) => typeof value === "string" && value.trim().length > 0;
+
+  const { themes, stop_words, emerging_theme_min_frequency } = (config ?? {}) as Partial<ThemesConfig>;
+  if (!Array.isArray(themes)) {
+    throw invalid('"themes" must be an array of theme definitions.');
   }
-  return config;
+  for (const [index, theme] of themes.entries()) {
+    if (!isFilled(theme.id) || !isFilled(theme.label)) {
+      throw invalid(`theme ${index + 1} needs an "id" and a "label".`);
+    }
+    if (!Array.isArray(theme.keywords) || theme.keywords.length === 0 || !theme.keywords.every(isFilled)) {
+      throw invalid(`theme "${theme.id}" needs a "keywords" list with no empty entries.`);
+    }
+  }
+  if (!Array.isArray(stop_words)) {
+    throw invalid('"stop_words" must be an array.');
+  }
+  if (typeof emerging_theme_min_frequency !== "number" || !(emerging_theme_min_frequency >= 1)) {
+    throw invalid('"emerging_theme_min_frequency" must be a number of 1 or more.');
+  }
+  return config as ThemesConfig;
 }
 
 // ── Data normalization ──
 
+// Keeps a phrase from forming across two fields ("extra credit" + "card trick").
+const FIELD_SEPARATOR = " | ";
+
 function conversationToDataPoint(conv: FormattedConversation): DataPoint {
-  const textParts = [conv.subject, conv.preview, ...conv.customerMessages];
+  // customerMessages holds the same preview, so it adds nothing here.
+  const textParts = [conv.subject, conv.preview];
   return {
     id: `hs-${conv.id}`,
     source: "REACTIVE",
     title: conv.subject,
-    text: textParts.join(" ").toLowerCase(),
+    text: textParts.join(FIELD_SEPARATOR).toLowerCase(),
     created_at: conv.createdAt,
     metadata: {
       tags: conv.tags,
@@ -187,12 +227,15 @@ function conversationToDataPoint(conv: FormattedConversation): DataPoint {
 }
 
 function deflectedToDataPoint(conv: FormattedDeflectedConversation): DataPoint {
-  const textParts = [conv.title, ...conv.customerMessages];
+  // The title is the first message, shortened. Matching on it could turn half a
+  // word into a keyword.
+  const turns = conv.customerMessages.map((message) => message.toLowerCase());
   return {
     id: `cb-${conv.id}`,
     source: "DEFLECTED",
     title: conv.title,
-    text: textParts.join(" ").toLowerCase(),
+    text: turns.join(FIELD_SEPARATOR),
+    turns,
     created_at: conv.createdAt,
     metadata: {
       agent: conv.agent,
@@ -213,7 +256,7 @@ function featureRequestToDataPoint(req: FormattedFeatureRequest): DataPoint {
     id: `pl-${req.id}`,
     source: "PROACTIVE",
     title: req.title,
-    text: textParts.join(" ").toLowerCase(),
+    text: textParts.join(FIELD_SEPARATOR).toLowerCase(),
     created_at: req.created_at,
     metadata: {
       votes: req.votes_count,
@@ -236,18 +279,21 @@ function featureRequestToDataPoint(req: FormattedFeatureRequest): DataPoint {
 // happened to think of it ("booking"/"bookings" both present, "tier" alone).
 // Irregular plurals still need listing explicitly — `(?:e?s)?` does not cover
 // entry/entries.
-type CompiledKeywords = RegExp[];
-
-function compileKeywords(keywords: string[]): CompiledKeywords {
-  return keywords.map((kw) => new RegExp(`\\b${escapeRegex(kw)}(?:e?s)?\\b`, "i"));
-}
-
-function matchesCompiled(text: string, compiled: CompiledKeywords): boolean {
-  return compiled.some((r) => r.test(text));
+//
+// Word boundaries are spelled out because \b only knows ASCII letters, so a
+// keyword ending in "é" never matched. A space in a keyword also matches a
+// hyphen or a line break: "white label" covers "white-label".
+//
+// All of a theme's keywords share one regex: 4x less CPU than one regex each.
+function compileKeywords(keywords: string[]): RegExp {
+  const alternatives = keywords
+    .map((kw) => kw.trim().split(/\s+/).map(escapeRegex).join("[\\s-]+"))
+    .join("|");
+  return new RegExp(`(?<![\\p{L}\\p{N}_])(?:${alternatives})(?:e?s)?(?![\\p{L}\\p{N}_])`, "iu");
 }
 
 export function matchesTheme(text: string, keywords: string[]): boolean {
-  return matchesCompiled(text, compileKeywords(keywords));
+  return compileKeywords(keywords).test(text);
 }
 
 function escapeRegex(str: string): string {
@@ -312,6 +358,7 @@ const SELF_SERVE_FAILURE_THRESHOLD = 0.5;
 function computeDeflectionQuality(points: DataPoint[]): {
   self_serve_failure_rate: number | null;
   mean_answer_confidence: number | null;
+  scored_chat_count: number;
 } {
   const scores = points
     .filter((p) => p.source === "DEFLECTED")
@@ -319,7 +366,7 @@ function computeDeflectionQuality(points: DataPoint[]): {
     .filter((s): s is number => typeof s === "number" && Number.isFinite(s));
 
   if (scores.length === 0) {
-    return { self_serve_failure_rate: null, mean_answer_confidence: null };
+    return { self_serve_failure_rate: null, mean_answer_confidence: null, scored_chat_count: 0 };
   }
 
   const failures = scores.filter((s) => s < SELF_SERVE_FAILURE_THRESHOLD).length;
@@ -327,6 +374,7 @@ function computeDeflectionQuality(points: DataPoint[]): {
   return {
     self_serve_failure_rate: round2(failures / scores.length),
     mean_answer_confidence: round2(mean),
+    scored_chat_count: scores.length,
   };
 }
 
@@ -352,8 +400,10 @@ function tokenize(text: string, stopWords: Set<string>): string[] {
   return text
     // Drop PII-redaction placeholders so "email redacted" never surfaces as an n-gram
     .replace(/\[(?:ssn|cc|email|phone) redacted\]/gi, " ")
-    .replace(/[^a-z0-9\s]/g, " ")
-    .split(/\s+/)
+    // Letters of any language, and apostrophes inside a word ("doesn't").
+    .replace(/’/g, "'")
+    .split(/[^\p{L}\p{N}']+/u)
+    .map((w) => w.replace(/^'+|'+$/g, ""))
     .filter((w) => w.length > 2 && !stopWords.has(w));
 }
 
@@ -413,7 +463,8 @@ function detectEmergingThemes(
     });
   }
 
-  return emerging;
+  // Claiming shrinks later patterns, so order by the count that is reported.
+  return emerging.sort((a, b) => b.frequency - a.frequency);
 }
 
 // ── Main analysis function ──
@@ -447,7 +498,7 @@ export function analyzeFeedback(
 
   for (const dp of dataPoints) {
     for (const { theme, compiled } of compiledThemes) {
-      if (matchesCompiled(dp.text, compiled)) {
+      if (compiled.test(dp.text)) {
         themeMatches.get(theme.id)?.push(dp);
         matchedIds.add(dp.id);
       }
@@ -470,8 +521,7 @@ export function analyzeFeedback(
   // Build ThemeMatch results
   const themes: ThemeMatch[] = [];
 
-  for (let i = 0; i < config.themes.length; i++) {
-    const theme = config.themes[i]!;
+  for (const [i, { theme, compiled }] of compiledThemes.entries()) {
     const points = themeMatches.get(theme.id) ?? [];
     if (points.length === 0) continue;
 
@@ -508,11 +558,15 @@ export function analyzeFeedback(
       vote_momentum_score: round2(voteMomentumScore),
       priority_score: round2(priorityScore),
       ...computeDeflectionQuality(points),
-      data_points: points.map((p) => ({
-        id: p.id,
-        source: p.source,
-        title: p.title,
-      })),
+      data_points: points.map((p) => {
+        const matchedTurn = p.turns?.findIndex((turn) => compiled.test(turn)) ?? -1;
+        return {
+          id: p.id,
+          source: p.source,
+          title: p.title,
+          ...(matchedTurn >= 0 && { matched_turn: matchedTurn }),
+        };
+      }),
     });
   }
 

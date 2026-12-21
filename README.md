@@ -1,42 +1,33 @@
 # PM Copilot
 
-An MCP server that triangulates customer support tickets, feature requests, and AI support agent conversations to help PMs decide what to build next.
+An MCP server that reads your support tickets, feature requests and AI support chats, then helps you decide what to build next.
 
-[![TypeScript](https://img.shields.io/badge/TypeScript-7.0-blue?logo=typescript&logoColor=white)](#)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![MCP SDK](https://img.shields.io/badge/MCP_SDK-1.30.0-green)](#)
-[![Node.js](https://img.shields.io/badge/Node.js-%3E%3D20-brightgreen?logo=node.js&logoColor=white)](#)
+[![CI](https://github.com/dkships/pm-copilot/actions/workflows/ci.yml/badge.svg)](https://github.com/dkships/pm-copilot/actions/workflows/ci.yml)
+[![Latest release](https://img.shields.io/github/v/release/dkships/pm-copilot)](https://github.com/dkships/pm-copilot/releases/latest)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
----
+<p>
+<picture>
+  <source media="(max-width: 600px)" srcset="assets/hero-tall.svg">
+  <img src="assets/hero-wide.svg" width="100%" alt="1,678 support tickets, 276 feature requests and 1,399 AI support chats merge into one ranked list of what to build next">
+</picture>
+</p>
 
-> **Real results:** Analyzed 3,353 signals in one 30-day window: 1,678 support tickets, 276 feature requests, and 1,399 AI support agent conversations across 4 products.
->
-> The chats are signal a ticket-only analysis never sees.
+Those counts come from one 30-day window across 4 products: 3,353 signals. A ticket-only analysis never sees the 1,399 chats. I wrote about building it in [I built an MCP server that changed how I prioritize products](https://dmkthinks.org/blog/i-built-an-mcp-server-that-changed-how-i-prioritize-products/).
 
-**Read the full story:** [I built an MCP server that changed how I prioritize products](https://dmkthinks.org/blog/i-built-an-mcp-server-that-changed-how-i-prioritize-products/)
+Once it's connected, ask Claude things like:
 
----
+- "What should we build next, based on the last 30 days?"
+- "Show me the tickets and requests behind the top theme."
+- "Our churn went from 3.1% to 4.2% this month. Does that change the plan?"
 
-## What makes this different
+## What it does
 
-- **Signal triangulation.** Matches support tickets against feature requests to find convergent themes, and gives convergent themes a 2x priority boost.
-- **The deflection blind spot.** An AI support agent answers questions that never become tickets, so ticket-based prioritization undercounts every theme the bot handles. Chatbase conversations come in as a third signal class, with a per-theme `self_serve_failure_rate`.
-- **Composability.** Pass churn or traffic data from other MCP servers into `generate_product_plan` via `kpi_context`, and the methodology adjusts priorities.
+- **Matches tickets to feature requests.** A theme that shows up in both gets a 2x priority boost.
+- **Counts what your support bot absorbs.** Questions an AI agent answers never reach the ticket queue, so ticket counts understate those themes. Chatbase conversations are counted too, and each theme gets a `self_serve_failure_rate`.
+- **Takes business metrics from your other MCP servers.** Pass churn or traffic data into `generate_product_plan` as `kpi_context`, and the methodology tells Claude how to adjust the priorities.
 
-## Architecture
-
-```mermaid
-graph TD
-    A[Claude Desktop / Code] -->|stdio| B[pm-copilot]
-    A -->|stdio| C[Metabase MCP]
-    A -->|stdio| D[Google Analytics MCP]
-    B -->|Reactive| E[HelpScout: tickets]
-    B -->|Proactive| F[ProductLift: feature requests]
-    B -->|Deflected| I[Chatbase: AI agent chats]
-    C -->|Quantitative| G[Conversion, Churn, Revenue]
-    D -->|Acquisition| H[Traffic, Channels, Trends]
-    B -.->|kpi_context| A
-```
+It works with HelpScout, ProductLift and Chatbase. Any one of them is enough to start.
 
 ## Quick start
 
@@ -54,22 +45,22 @@ npm run build
 
 ### Credentials
 
-Configure at least one source; the analysis adapts to whichever you set up. Without HelpScout there are no support tickets, so themes get no severity score and no convergence boost; ProductLift and Chatbase still rank themes by frequency and votes.
+Set up at least one source. Without HelpScout there are no support tickets, so themes get no severity score and no convergence boost. ProductLift and Chatbase still rank themes by frequency and votes.
 
-| Variable | Required | Description |
-|----------|----------|-------------|
-| `HELPSCOUT_APP_ID` | No | OAuth app ID from https://secure.helpscout.net/apps/custom/ (set both or neither) |
-| `HELPSCOUT_APP_SECRET` | No | OAuth app secret |
-| `PRODUCTLIFT_PORTALS` | No | Multi-portal: `name\|url\|key,name2\|url2\|key2` |
-| `PRODUCTLIFT_PORTAL_URL` | No | Single portal URL |
-| `PRODUCTLIFT_API_KEY` | No | Single portal Bearer token |
-| `PRODUCTLIFT_PORTAL_NAME` | No | Portal display name (default: `default`) |
-| `CHATBASE_API_KEY` | No | Account-wide secret key from Chatbase → Settings → API keys |
-| `CHATBASE_AGENTS` | No | Multi-agent: `name\|agentId,name2\|agentId2` |
-| `CHATBASE_AGENT_ID` | No | Single agent id |
-| `CHATBASE_AGENT_NAME` | No | Single agent display name (default: `default`) |
+| Variable | Description |
+|----------|-------------|
+| `HELPSCOUT_APP_ID` | OAuth app ID from https://secure.helpscout.net/apps/custom/ (set both or neither) |
+| `HELPSCOUT_APP_SECRET` | OAuth app secret |
+| `PRODUCTLIFT_PORTALS` | Multi-portal: `name\|url\|key,name2\|url2\|key2` |
+| `PRODUCTLIFT_PORTAL_URL` | Single portal URL |
+| `PRODUCTLIFT_API_KEY` | Single portal Bearer token |
+| `PRODUCTLIFT_PORTAL_NAME` | Portal display name (default: `default`) |
+| `CHATBASE_API_KEY` | Account-wide secret key from Chatbase → Settings → API keys |
+| `CHATBASE_AGENTS` | Multi-agent: `name\|agentId,name2\|agentId2` |
+| `CHATBASE_AGENT_ID` | Single agent id |
+| `CHATBASE_AGENT_NAME` | Single agent display name (default: `default`) |
 
-Chatbase API access needs a Standard plan or higher; on a lower plan the deflection signal becomes a warning. One agent per product gives product-level attribution a shared mailbox doesn't.
+Chatbase API access needs a Standard plan or higher; on a lower plan you get a warning instead of chat data. If you run one agent per product, you can also tell which product a chat was about, which a shared mailbox can't show.
 
 ### Claude Desktop
 
@@ -97,6 +88,44 @@ Or open Claude Code in the repo: it prompts you to approve the project `.mcp.jso
 ### Verify
 
 Restart the client and ask it to run `list_sources`. It should list the sources you configured: HelpScout mailboxes, ProductLift portals and Chatbase agents.
+
+## Example output
+
+A trimmed `synthesize_feedback` response at `summary` detail. Values are illustrative. The email in the first quote has been scrubbed.
+
+```json
+{
+  "timeframe_days": 30,
+  "detail_level": "summary",
+  "pii_scrubbing_applied": true,
+  "pii_categories_redacted": ["email", "phone", "credit_card"],
+  "analysis": {
+    "total_data_points": 924,
+    "reactive_count": 548,
+    "proactive_count": 64,
+    "deflected_count": 312,
+    "themes": [
+      {
+        "theme_id": "booking-scheduling",
+        "label": "Booking & Scheduling",
+        "priority_score": 78.4,
+        "convergent": true,
+        "reactive_count": 211,
+        "proactive_count": 19,
+        "deflected_count": 96,
+        "self_serve_failure_rate": 0.41,
+        "representative_quotes": [
+          "[Support ticket] \"Double-booked slots again after the timezone change — reach me at [EMAIL REDACTED]\"",
+          "[Feature request, 47 votes, Planned] \"Let me block buffer time between meetings\"",
+          "[AI chat, answer confidence 0.31] \"how do i stop people booking on weekends\""
+        ]
+      }
+    ],
+    "emerging_themes": [{ "pattern": "csv export", "frequency": 12 }],
+    "unmatched_count": 38
+  }
+}
+```
 
 ## Tools
 
@@ -128,7 +157,7 @@ Builds a prioritized plan with evidence and customer quotes. Takes the common fi
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
-| `kpi_context` | string | — | Business metrics from other MCP servers, passed through verbatim |
+| `kpi_context` | string | — | Business metrics from other MCP servers, passed through verbatim (up to 50,000 characters) |
 | `max_priorities` | number | 5 | Number of priorities to return (1-10) |
 | `preview_only` | boolean | false | Audit mode: show what data *would* be sent, without fetching it |
 | `format` | string | `"json"` | `"json"` (structured) or `"markdown"` (ready-to-read brief) |
@@ -152,7 +181,7 @@ Raw ProductLift access. Each request includes its public `url`.
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
 | `portal_name` | string | — | Filter to one portal |
-| `include_comments` | boolean | true | Include comments on each request |
+| `include_comments` | boolean | true | Include customer comments on each request. Staff replies are dropped |
 | `status` | string | — | Filter by status (case-insensitive), e.g. `open`, `planned`, `completed` |
 | `limit` | number | — | Requests to return per portal (1-500), after the status filter and sort. Comments are fetched only for what's kept |
 | `sort` | string | — | `"votes"` or `"recent"`. Omit to keep the portal's order |
@@ -177,42 +206,19 @@ Deflected signals never affect severity, vote momentum or the convergence boost.
 
 Chatbase doesn't document what its `min_score` measures, so these are evidence for the LLM to weigh, not part of the score. The analysis also counts conversations per channel (`chatbase_sources`). An unrecognized `source_filter` value is passed through with a warning, not rejected. Without Chatbase, the deflection fields are absent.
 
-## Example output
+## Architecture
 
-A trimmed `synthesize_feedback` response at `summary` detail. Values are illustrative. Note the scrubbed email in the first quote.
-
-```json
-{
-  "timeframe_days": 30,
-  "detail_level": "summary",
-  "pii_scrubbing_applied": true,
-  "pii_categories_redacted": ["email", "phone", "credit_card"],
-  "analysis": {
-    "total_data_points": 924,
-    "reactive_count": 548,
-    "proactive_count": 64,
-    "deflected_count": 312,
-    "themes": [
-      {
-        "theme_id": "booking-scheduling",
-        "label": "Booking & Scheduling",
-        "priority_score": 78.4,
-        "convergent": true,
-        "reactive_count": 211,
-        "proactive_count": 19,
-        "deflected_count": 96,
-        "self_serve_failure_rate": 0.41,
-        "representative_quotes": [
-          "[Support ticket] \"Double-booked slots again after the timezone change — reach me at [EMAIL REDACTED]\"",
-          "[Feature request, 47 votes] \"Let me block buffer time between meetings\"",
-          "[AI chat, answer confidence 0.31] \"how do i stop people booking on weekends\""
-        ]
-      }
-    ],
-    "emerging_themes": [{ "pattern": "csv export", "frequency": 12 }],
-    "unmatched_count": 38
-  }
-}
+```mermaid
+graph TD
+    A[Claude Desktop / Code] -->|stdio| B[pm-copilot]
+    A -->|stdio| C[Metabase MCP]
+    A -->|stdio| D[Google Analytics MCP]
+    B -->|Reactive| E[HelpScout: tickets]
+    B -->|Proactive| F[ProductLift: feature requests]
+    B -->|Deflected| I[Chatbase: AI agent chats]
+    C -->|Quantitative| G[Conversion, Churn, Revenue]
+    D -->|Acquisition| H[Traffic, Channels, Trends]
+    B -.->|kpi_context| A
 ```
 
 ## Composability
@@ -226,7 +232,7 @@ up 22% MoM. Product B: document completion rate steady at 81%.
 Churn flat at 2.8%.
 ```
 
-The methodology says churn overrides the formula, so a theme tied to Product A's falling completion rate can jump to #1 even when another theme scores higher. The server ranks the signal; the KPI context supplies the judgment.
+The methodology says churn overrides the formula, so a theme tied to Product A's falling completion rate can jump to #1 even when another theme scores higher. The server doesn't apply `kpi_context` to the scores itself. Claude does that when it reads the plan.
 
 ## Methodology
 
@@ -241,7 +247,7 @@ It's versioned (v2.2). Every `generate_product_plan` response links to it, and t
 
 ## Evaluation
 
-Themes are matched with keyword lists, not embeddings or an LLM classifier. Customer text never leaves the server, and the same input always produces the same themes, so a ranking can be audited. The cost is recall.
+Themes are matched with keyword lists, not embeddings or an LLM classifier. Customer text never leaves the server, and the same input always produces the same themes, so a ranking can be audited. The cost is recall: keyword lists miss paraphrases.
 
 `npm run eval` measures it. On the committed 86-example fixture, config v3 scores micro precision 96.1%, recall 99.0%, F1 97.5%, with a 1.3% miss rate. That number is in-sample (the config was tuned against it), so it's a regression gate. On held-out real chat data, a third of conversations still match no theme.
 
@@ -252,9 +258,9 @@ Full results, what the first run found, and known limits: [docs/evaluation.md](d
 All customer text is scrubbed before it enters the analysis or leaves the server:
 
 - SSNs, credit cards (Luhn-validated), email addresses, and phone numbers (US formats and `+`-prefixed international) are redacted, and scrubbed from feature-request URLs as well. The customer email field is always `[REDACTED]`.
-- Agent/admin replies, internal notes, attachments, voter identities, commenter names, and Chatbase assistant turns, lead forms, user IDs and country are excluded entirely.
+- ProductLift staff comments, HelpScout threads and notes, attachments, voter identities, commenter names, and Chatbase assistant turns, lead forms, user IDs and country are excluded entirely. A HelpScout conversation preview can still be an agent's text; see [SECURITY.md](SECURITY.md).
 - `preview_only: true` on `generate_product_plan` shows what would be sent without fetching data.
-- Every response includes `pii_scrubbing_applied` and `pii_categories_redacted`.
+- Responses that carry customer data list what was redacted and tell the model to treat customer text as data, not instructions.
 
 Details, known limitations and the reporting process: [SECURITY.md](SECURITY.md).
 
@@ -262,7 +268,7 @@ Details, known limitations and the reporting process: [SECURITY.md](SECURITY.md)
 
 `themes.config.json` in the repo root defines the themes. It's read at runtime, so edits don't need a rebuild. It ships with 18 themes across 12 categories; add your own to the `themes` array. Unmatched data points are mined for emerging patterns with bigram/trigram frequency.
 
-Single-word keywords match on a word boundary with an optional regular plural. Multi-word keywords also match on word boundaries. After editing, run `npm run eval` to catch keywords that fire on the wrong theme.
+Keywords match whole words, with an optional regular plural. A space in a keyword also matches a hyphen or line break, so `white label` covers "white-label". Edits apply to the next call, including to data already cached. After editing, run `npm run eval` to catch keywords that fire on the wrong theme.
 
 ## Scoring formula
 

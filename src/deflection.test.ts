@@ -255,6 +255,7 @@ describe("deflected evidence and quotes", () => {
     priority_score: 35,
     self_serve_failure_rate: 0.5,
     mean_answer_confidence: 0.46,
+    scored_chat_count: 0,
     data_points: [{ id: "cb-conv-1", source: "DEFLECTED", title: "I need a refund" }],
     ...over,
   });
