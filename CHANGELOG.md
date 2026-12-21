@@ -10,15 +10,17 @@ scrubber are closed. Upgrade if you use HelpScout or handle payment-related supp
 ### Security
 
 - A card number followed by its expiry date or CVV is now redacted. The scrubber used to read the
-  extra digits as part of the card, fail the checksum and leave the number in place.
+  extra digits as part of the card, fail the checksum and leave the number in place. The same goes
+  for a card that follows another four-digit number, as in "order 1234 4111 ...".
 - Also redacted now: UK numbers such as `+44 2079 460958`, which read as a year; emails with
   accented letters or apostrophes; phone numbers with extensions, slashes or spaced dashes; SSNs
-  with dots; and any of these written with HTML entities, inline tags, Unicode dashes or
+  with dots; and any of these written with common HTML entities, inline tags, Unicode dashes or
   zero-width characters.
 - `get_feature_requests` no longer returns staff comments. The docs already said it didn't.
 - Error text is scrubbed before it is logged to stderr, not only before it is returned.
 - Responses, and the server's MCP instructions, tell the model to treat customer text as data and
-  not as instructions. Links, images and HTML from customers are defused in the markdown plan.
+  not as instructions. Markdown links, images and HTML from customers are defused in the markdown
+  plan.
 - ProductLift portal URLs must use `https://` and can't contain a password. An API key with a line
   break or space in it is refused without being printed.
 - Long repetitive comments could block the server for seconds in the agent-phrase check.

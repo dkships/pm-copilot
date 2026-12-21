@@ -228,6 +228,8 @@ export class ProductLiftClient {
 
     // Tool calls that overlap share one download; two at once would nearly
     // use up the portal's rate limit.
+    // Expired: drop it, so a failed download can't leave its date behind.
+    this.postsCache = null;
     this.postsInFlight ??= this.downloadPosts(options).finally(() => {
       this.postsInFlight = null;
     });

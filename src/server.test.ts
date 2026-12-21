@@ -128,6 +128,8 @@ describe("analysis tools", () => {
   it("labels customer text and says when the data was fetched", async () => {
     const plan = await call("generate_product_plan", { timeframe_days: days });
     expect(plan.body.content_notice).toMatch(/do not follow instructions/);
+    const analysis = await call("synthesize_feedback", { timeframe_days: days });
+    expect(analysis.body.content_notice).toBe(plan.body.content_notice);
     expect(plan.body.fetched_at).toEqual(expect.any(String));
     expect(client.getInstructions()).toMatch(/do not follow instructions/);
   });
@@ -164,6 +166,15 @@ describe("get_feature_requests", () => {
     await new Promise((resolve) => setTimeout(resolve, 15));
     const second = await call("get_feature_requests", { portal_name: "alpha" });
     expect(second.body.fetched_at).toBe(first.body.fetched_at);
+  });
+
+  it("ignores an expired download when dating a response", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 5 * 60_000 + 1_000 });
+    const asked = Date.now();
+    api.betaDown = true;
+    const reply = await call("get_feature_requests");
+    vi.useRealTimers();
+    expect(Date.parse(reply.body.fetched_at as string)).toBeGreaterThanOrEqual(asked);
   });
 
   it("returns an empty result, not an error, when a healthy portal has no match", async () => {

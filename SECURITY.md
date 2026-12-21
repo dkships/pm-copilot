@@ -30,7 +30,7 @@ Expected response: acknowledgement within 5 business days. If the report is vali
 
 ## PII handling
 
-The server scrubs PII at the format layer before any customer text leaves the process. Categories scrubbed: SSN (US format), credit cards (Luhn-validated), email addresses, phone numbers (US formats, plus `+`-prefixed international numbers). Customer email fields are always replaced with `[REDACTED]` regardless of pattern match. Values disguised by HTML entities, percent-encoding, inline tags, Unicode dashes or zero-width characters are normalized first, so they match too.
+The server scrubs PII at the format layer before any customer text leaves the process. Categories scrubbed: SSN (US format), credit cards (Luhn-validated), email addresses, phone numbers (US formats, plus `+`-prefixed international numbers). Customer email fields are always replaced with `[REDACTED]` regardless of pattern match. Text is matched as written, then again with common HTML entities, percent-encoded @ signs, inline tags, Unicode dashes and zero-width characters undone.
 
 Known limitations of the current scrubber:
 
@@ -72,7 +72,7 @@ Two things keep it contained: only `role: "user"` turns are read, and every turn
 
 ## Untrusted text
 
-Anyone can file a ticket or post a feature request, so a quote can contain instructions aimed at the model. The server tells the client, in its MCP instructions and in a `content_notice` on each response with customer data, that this text is data to analyze. It also defuses links, images and HTML in the markdown plan. Neither is a guarantee: be careful about running PM Copilot in the same session as tools that can write or send.
+Anyone can file a ticket or post a feature request, so a quote can contain instructions aimed at the model. The server tells the client, in its MCP instructions and in a `content_notice` on each response with customer data, that this text is data to analyze. It also defuses markdown links, images and HTML in the markdown plan. A bare URL stays as text, and some renderers make it clickable. Neither is a guarantee: be careful about running PM Copilot in the same session as tools that can write or send.
 
 If you find a way to bypass scrubbing on supported categories, that's a vulnerability. Please report it.
 

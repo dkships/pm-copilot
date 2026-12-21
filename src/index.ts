@@ -1234,6 +1234,7 @@ server.registerTool("generate_product_plan", {
             ai_chat_conversations: theme.deflected_count,
             self_serve_failure_rate: theme.self_serve_failure_rate,
             mean_answer_confidence: theme.mean_answer_confidence,
+            scored_chat_count: theme.scored_chat_count,
           }),
           ...(detail_level !== "summary" && {
             frequency_score: theme.frequency_score,

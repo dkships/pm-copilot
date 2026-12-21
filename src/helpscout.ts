@@ -208,7 +208,10 @@ export class HelpScoutClient {
     // Keep only the cursor from the next link, so the token is never sent to
     // a host named in a response.
     const next = page._links?.next?.href;
-    const nextCursor = next ? new URL(next, BASE_URL).searchParams.get("cursor") : null;
+    // A raw "+" would be read as a space and corrupt a base64 cursor.
+    const nextCursor = next
+      ? new URL(next.replace(/\+/g, "%2B"), BASE_URL).searchParams.get("cursor")
+      : null;
     if (next && !nextCursor) {
       throw new Error("HelpScout returned a next page without a cursor; stopped paging");
     }

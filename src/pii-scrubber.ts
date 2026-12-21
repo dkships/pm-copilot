@@ -25,6 +25,10 @@ interface PiiPattern {
   replacement: string;
   // Optional second check on each match; a match that fails it is kept as-is.
   validate?: (match: string) => boolean;
+  // After a match fails validation, look again from its next character. Without
+  // this, "order 1234 4111 1111 1111 1111" fails as "1234 4111 1111 1111" and
+  // the scan resumes past the start of the card.
+  retryInside?: true;
 }
 
 const CARD_MIN_DIGITS = 13;
@@ -56,7 +60,9 @@ function isIntlPhone(match: string): boolean {
 // and inline tags splitting a value. Block tags stay: they separate values.
 const DISGUISES: Array<[RegExp, string]> = [
   [/%40|&#64;|&#x40;|&commat;/gi, "@"],
-  [/&nbsp;|&#160;/gi, " "],
+  [/&nbsp;|&#160;|&#xa0;/gi, " "],
+  [/&#45;|&#x2d;|&hyphen;|&ndash;|&#8211;|&#x2013;|&minus;|&#8722;/gi, "-"],
+  [/&#43;|&#x2b;|&plus;/gi, "+"],
   [/[\u200B-\u200D\u2060\uFEFF\u00AD]/g, ""],
   [/[\u2010-\u2013\u2212]/g, "-"],
   [/<\/?(?:a|b|i|u|em|strong|span|font|mark|code|wbr)\b[^<>]{0,200}>/gi, ""],
@@ -86,6 +92,7 @@ const PII_PATTERNS: PiiPattern[] = [
       /(?<!\d)(?:\d{4}[-\s]?\d{4}[-\s]?\d{4}[-\s]?\d{4}|\d{4}[-\s]?\d{6}[-\s]?\d{5})(?!\d)/g,
     replacement: "[CC REDACTED]",
     validate: isCardNumber,
+    retryInside: true,
   },
   // Any other 13-19 digit sequence with optional dash/space separators.
   // Luhn check filters false positives. Wider separators (dots, " - ") were
@@ -110,6 +117,16 @@ const PII_PATTERNS: PiiPattern[] = [
   // a word character (GMT+1, UTC+5), and not when a date or a bracketed year
   // follows the country code ("+1 2026-09-22", "+150 (2025)"). A bare "2079"
   // is not enough: UK numbers start that way.
+  {
+    name: "phone",
+    pattern:
+      /(?<![\w+])\+\d{1,3}(?!\d)(?![-.\s]?(?:\((?:19|20)\d\d\)|(?:19|20)\d\d[-.\/]\d\d\b))(?:[-.\s]?\(?\d{1,4}\)?){1,6}(?!\d)/g,
+    replacement: "[PHONE REDACTED]",
+    validate: isIntlPhone,
+  },
+  // The same with slashes inside the number: +49 30/1234567. Runs second,
+  // because a slash can also start a date or another number, and the longer
+  // run would then exceed 15 digits and be kept.
   {
     name: "phone",
     pattern:
@@ -143,19 +160,39 @@ function passesLuhn(digits: string): boolean {
   return sum % 10 === 0;
 }
 
-/**
- * Redact PII. Text with none comes back exactly as written; text with some
- * comes back normalized, because the match was made on that form.
- */
-export function scrubPii(text: string): ScrubResult {
-  const categoriesFound = new Set<string>();
-  let scrubbed = normalize(text);
+/** Replace each valid match, retrying inside the ones that fail validation. */
+function replaceWithRetry(text: string, { pattern, replacement, validate }: PiiPattern): string {
+  let result = "";
+  let copiedTo = 0;
+  pattern.lastIndex = 0;
 
-  for (const { name, pattern, replacement, validate } of PII_PATTERNS) {
+  for (let match = pattern.exec(text); match; match = pattern.exec(text)) {
+    if (validate && !validate(match[0])) {
+      pattern.lastIndex = match.index + 1;
+      continue;
+    }
+    result += text.slice(copiedTo, match.index) + replacement;
+    copiedTo = pattern.lastIndex;
+  }
+  return result + text.slice(copiedTo);
+}
+
+function applyPatterns(text: string): ScrubResult {
+  const categoriesFound = new Set<string>();
+  let scrubbed = text;
+
+  for (const piiPattern of PII_PATTERNS) {
+    const { name, pattern, replacement, validate, retryInside } = piiPattern;
     // Reset regex state
     pattern.lastIndex = 0;
 
-    if (validate) {
+    if (retryInside) {
+      const before = scrubbed;
+      scrubbed = replaceWithRetry(scrubbed, piiPattern);
+      if (scrubbed !== before) {
+        categoriesFound.add(name);
+      }
+    } else if (validate) {
       scrubbed = scrubbed.replace(pattern, (match) => {
         if (!validate(match)) {
           return match;
@@ -172,9 +209,24 @@ export function scrubPii(text: string): ScrubResult {
     }
   }
 
+  return { text: scrubbed, piiCategoriesFound: [...categoriesFound] };
+}
+
+/**
+ * Redact PII, first in the text as written, then with disguises undone. The
+ * order matters: undoing a disguise can join a value to its neighbour
+ * ("<b>123-45-6789</b><b>12</b>") so that it no longer matches. Text that
+ * needed no undoing keeps its original form.
+ */
+export function scrubPii(text: string): ScrubResult {
+  const asWritten = applyPatterns(text);
+  const undisguised = applyPatterns(normalize(asWritten.text));
+
   return {
-    text: categoriesFound.size > 0 ? scrubbed : text,
-    piiCategoriesFound: [...categoriesFound],
+    text: undisguised.piiCategoriesFound.length > 0 ? undisguised.text : asWritten.text,
+    piiCategoriesFound: [
+      ...new Set([...asWritten.piiCategoriesFound, ...undisguised.piiCategoriesFound]),
+    ],
   };
 }
 

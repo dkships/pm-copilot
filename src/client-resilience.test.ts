@@ -77,6 +77,14 @@ describe("HelpScout v3 conversation list", () => {
     expect(urls[1]?.searchParams.get("cursor")).toBe("a==");
   });
 
+  it("keeps a raw + in a cursor", async () => {
+    const raw = () =>
+      json({ _embedded: { conversations: [] }, _links: { next: { href: "/v3/conversations?cursor=eyJ+a/b==" } } });
+    const urls = stubQueue([raw, () => page([2])]);
+    await settle(helpscout().fetchConversations({ timeframeDays: 30 }));
+    expect(urls[1]?.searchParams.get("cursor")).toBe("eyJ+a/b==");
+  });
+
   it("leaves spam out of the signal", async () => {
     const urls = stubQueue([() => page([1])]);
     await settle(helpscout().fetchConversations({ timeframeDays: 30 }));

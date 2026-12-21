@@ -62,6 +62,39 @@ describe("realistic formats of the supported categories", () => {
     }
   );
 
+  // Undoing a disguise can glue a value to its neighbour, so the text is
+  // matched as written first.
+  it.each([
+    "<strong>123-45-6789</strong><span>12</span>",
+    "<b>4111 1111 1111 1111</b><b>123</b>",
+    "<b>555-123-4567</b><b>2</b>",
+    "4111111111111111\u200B123",
+    "30569309025904\u2013123",
+    "123-45-6789²",
+    "call\u200B+44 20 7946 0958",
+    "+44 20 7946 0958 12/27",
+    "+44 20 7946 0958/0959",
+  ])("leaves no run of the original digits in %j", (text) => {
+    expect(scrubPii(text).text).toMatch(/REDACTED/);
+    expect(scrubPii(text).text).not.toMatch(/\d{3}[-\s]?\d{2}|7946|1111|3056/);
+  });
+
+  it.each(["123&#45;45&#45;6789", "555&ndash;123&ndash;4567", "&#43;44 20 7946 0958", "4111&#8211;1111&#8211;1111&#8211;1111"])(
+    "decodes the entities in %s",
+    (text) => {
+      expect(scrubPii(text).text).toMatch(/^\[(SSN|PHONE|CC) REDACTED\]$/);
+    }
+  );
+
+  it.each([
+    ["order 1234 4111 1111 1111 1111", "order 1234 [CC REDACTED]"],
+    ["ref 8841 4111-1111-1111-1111 exp 12/27", "ref 8841 [CC REDACTED] exp 12/27"],
+    ["+44 20 7946 0958 4111 1111 1111 1111", "[PHONE REDACTED] [CC REDACTED]"],
+    ["years 2024 2025 2026 2027 2028", "years 2024 2025 2026 2027 2028"],
+  ])("finds a card after another four-digit number in %j", (text, expected) => {
+    expect(scrubPii(text).text).toBe(expected);
+  });
+
   it("returns text without PII exactly as written", () => {
     const text = "Ünïcode – <b>bold</b> 50%40 ½ + “quotes”";
     expect(scrubPii(text).text).toBe(text);
