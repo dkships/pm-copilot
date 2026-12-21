@@ -136,7 +136,7 @@ Shared by `synthesize_feedback` and `generate_product_plan`.
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
 | `timeframe_days` | number | 30 | Days to look back (1-90) |
-| `top_voted_limit` | number | 50 | Top-voted requests per portal (1-200). Recent requests in the timeframe are always included on top |
+| `top_voted_limit` | number | 50 | Top-voted open requests per portal (1-200). Recent requests in the timeframe are always included on top |
 | `mailbox_id` | string | — | HelpScout mailbox ID |
 | `mailbox_name` | string | — | HelpScout mailbox name (case-insensitive), resolved to an ID |
 | `portal_name` | string | — | ProductLift portal |
@@ -243,7 +243,7 @@ The `pm-copilot://methodology` resource is my product planning framework from 7 
 - **Reactive > proactive.** Broken stuff drives churn. You can survive a missing feature; you can't survive errors.
 - **Business metrics override the formula.** Rising churn or dropping conversion changes everything.
 
-It's versioned (v2.2). Every `generate_product_plan` response links to it, and tells Claude to apply it when `kpi_context` is set. Whether it gets read depends on the client surfacing resources.
+It's versioned (v2.3). Every `generate_product_plan` response links to it, and tells Claude to apply it when `kpi_context` is set. Whether it gets read depends on the client surfacing resources.
 
 ## Evaluation
 
@@ -280,6 +280,8 @@ priority = (frequency × 0.35 + severity × 0.35 + vote_momentum × 0.30) × con
 - **Severity** (0.35): reactive signals only. Thread count, recency (7-day half-life decay), and a boost from the highest-severity matching tag.
 - **Vote momentum** (0.30): proactive signals only. 80% votes, 20% comments.
 - **Convergence** (2x): applied when a theme has both reactive and proactive signals. Deflected signals don't trigger it.
+
+Requests that already shipped don't score, because their votes are for something customers now have. Each theme shows how many there are. ProductLift's API doesn't mark which statuses mean "done", so the server goes by name: Completed, Complete, Done, Shipped, Released, Launched, Live or Already available. If your portal uses other names, list them all in `themes.config.json`, which replaces the defaults: `"shipped_statuses": ["Completed", "Rolled out"]`. An empty list counts every request.
 
 Frequency and vote momentum are normalized against the top theme in the same call, so scores are relative to one analysis window. Compare rankings across calls, not raw scores.
 

@@ -317,7 +317,7 @@ function quoteTicket(conv: FormattedConversation): string | null {
 function quoteRequest(req: FormattedFeatureRequest): string {
   const comment = req.comments.find((c) => c.role !== ADMIN_ROLE)?.comment ?? "";
   const text = isLikelyAgentResponse(comment) ? req.title : oneLine(comment);
-  // Top-voted requests of any age are included, so show if one already shipped.
+  // Declined requests still count as demand, so show the status.
   const status = req.status ? `, ${req.status}` : "";
   return `[Feature request, ${req.votes_count} votes${status}] "${truncateText(text)}"`;
 }
@@ -368,6 +368,10 @@ export function buildEvidenceSummary(theme: ThemeMatch): string {
   if (theme.convergent) {
     summary += " Convergent: appears in both support and feature requests (2x priority boost).";
   }
+  if (theme.shipped_count > 0) {
+    const plural = theme.shipped_count === 1 ? "" : "s";
+    summary += ` ${theme.shipped_count} related request${plural} already shipped (not scored).`;
+  }
   if (theme.self_serve_failure_rate != null && deflectedCount > 0) {
     const scored = theme.scored_chat_count;
     const failPct = Math.round(theme.self_serve_failure_rate * 100);
@@ -415,6 +419,7 @@ export function trimAnalysisForDetail(
       signal_type: signalTypeOf(theme),
       reactive_count: theme.reactive_count,
       proactive_count: theme.proactive_count,
+      ...(theme.shipped_count > 0 && { shipped_count: theme.shipped_count }),
       ...(theme.deflected_count > 0 && {
         deflected_count: theme.deflected_count,
         self_serve_failure_rate: theme.self_serve_failure_rate,
@@ -457,6 +462,7 @@ export function trimAnalysisForDetail(
     total_data_points: analysis.total_data_points,
     reactive_count: analysis.reactive_count,
     proactive_count: analysis.proactive_count,
+    ...(analysis.shipped_count > 0 && { shipped_count: analysis.shipped_count }),
     ...(analysis.deflected_count > 0 && { deflected_count: analysis.deflected_count }),
     ...(analysis.chatbase_sources && { chatbase_sources: analysis.chatbase_sources }),
     themes,

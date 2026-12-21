@@ -66,6 +66,8 @@ export interface ThemeMatch {
   mean_answer_confidence: number | null;
   /** Deflected conversations that carry a confidence score: the rate's denominator. */
   scored_chat_count: number;
+  /** Feature requests on this theme that already shipped. Context, never scored. */
+  shipped_count: number;
   data_points: ThemeDataPoint[];
 }
 
@@ -81,6 +83,8 @@ export interface AnalysisResult {
   total_data_points: number;
   reactive_count: number;
   proactive_count: number;
+  /** Requests left out of every count above because they already shipped. */
+  shipped_count: number;
   deflected_count: number;
   /**
    * Deflected conversation count by channel ("Widget or Iframe", "WhatsApp", …).
@@ -104,6 +108,8 @@ export interface ThemesConfig {
   themes: ThemeDefinition[];
   stop_words: string[];
   emerging_theme_min_frequency: number;
+  /** ProductLift status names that mean "done". Omit for the defaults. */
+  shipped_statuses?: string[];
 }
 
 // ── Formatted shapes from index.ts ──
@@ -184,7 +190,8 @@ export function validateThemesConfig(config: unknown): ThemesConfig {
   const invalid = (problem: string) => new Error(`Invalid themes.config.json: ${problem}`);
   const isFilled = (value: unknown) => typeof value === "string" && value.trim().length > 0;
 
-  const { themes, stop_words, emerging_theme_min_frequency } = (config ?? {}) as Partial<ThemesConfig>;
+  const { themes, stop_words, emerging_theme_min_frequency, shipped_statuses } =
+    (config ?? {}) as Partial<ThemesConfig>;
   if (!Array.isArray(themes)) {
     throw invalid('"themes" must be an array of theme definitions.');
   }
@@ -202,7 +209,42 @@ export function validateThemesConfig(config: unknown): ThemesConfig {
   if (typeof emerging_theme_min_frequency !== "number" || !(emerging_theme_min_frequency >= 1)) {
     throw invalid('"emerging_theme_min_frequency" must be a number of 1 or more.');
   }
+  if (shipped_statuses !== undefined && !(Array.isArray(shipped_statuses) && shipped_statuses.every(isFilled))) {
+    throw invalid('"shipped_statuses" must be an array of status names with no empty entries.');
+  }
   return config as ThemesConfig;
+}
+
+// ── Shipped requests ──
+
+// ProductLift's API doesn't say which statuses mean "done", and portals can
+// rename them, so match on the name.
+const DEFAULT_SHIPPED_STATUSES = [
+  "Completed",
+  "Complete",
+  "Done",
+  "Shipped",
+  "Released",
+  "Launched",
+  "Live",
+  "Already available",
+];
+
+/** Lowercase, without emoji or punctuation around the name: "Done ✅" is "done". */
+function statusKey(status: string): string {
+  return status.toLowerCase().replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "");
+}
+
+/**
+ * True when a request's demand has been met. Declined requests are not
+ * shipped: people still want them.
+ */
+export function isShipped(status: string | null | undefined, config: ThemesConfig): boolean {
+  if (!status) {
+    return false;
+  }
+  const names = config.shipped_statuses ?? DEFAULT_SHIPPED_STATUSES;
+  return names.some((name) => statusKey(name) === statusKey(status));
 }
 
 // ── Data normalization ──
@@ -475,10 +517,16 @@ export function analyzeFeedback(
   config: ThemesConfig,
   deflected: FormattedDeflectedConversation[] = []
 ): AnalysisResult {
+  // Votes on a shipped request are for something people now have.
+  const openRequests = featureRequests.filter((r) => !isShipped(r.status, config));
+  const shippedPoints = featureRequests
+    .filter((r) => isShipped(r.status, config))
+    .map(featureRequestToDataPoint);
+
   // Normalize to DataPoints
   const dataPoints: DataPoint[] = [
     ...conversations.map(conversationToDataPoint),
-    ...featureRequests.map(featureRequestToDataPoint),
+    ...openRequests.map(featureRequestToDataPoint),
     ...deflected.map(deflectedToDataPoint),
   ];
 
@@ -558,6 +606,7 @@ export function analyzeFeedback(
       vote_momentum_score: round2(voteMomentumScore),
       priority_score: round2(priorityScore),
       ...computeDeflectionQuality(points),
+      shipped_count: shippedPoints.filter((p) => compiled.test(p.text)).length,
       data_points: points.map((p) => {
         const matchedTurn = p.turns?.findIndex((turn) => compiled.test(turn)) ?? -1;
         return {
@@ -592,7 +641,8 @@ export function analyzeFeedback(
     known_themes_count: config.themes.length,
     total_data_points: dataPoints.length,
     reactive_count: conversations.length,
-    proactive_count: featureRequests.length,
+    proactive_count: openRequests.length,
+    shipped_count: shippedPoints.length,
     deflected_count: deflected.length,
     ...(deflected.length > 0 && { chatbase_sources: chatbaseSources }),
     themes,

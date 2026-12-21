@@ -4,6 +4,24 @@ All notable changes to this project are documented here. Format follows [Keep a 
 
 ## [Unreleased]
 
+## [1.10.0] — 2026-12-21
+
+Shipped requests no longer drive the ranking, so scores change and the methodology moves to v2.3.
+
+### Changed
+
+- **Scoring (methodology v2.3):** feature requests that already shipped no longer count toward
+  frequency, vote momentum, convergence or emerging themes. A completed request from years ago
+  could rank its theme first on old votes. Declined requests still count.
+- `top_voted_limit` now applies to open requests, so shipped ones can't use up the slots.
+
+### Added
+
+- `shipped_count` on each theme and on the analysis. `generate_product_plan` returns it as
+  `shipped_requests` and `shipped_requests_excluded`.
+- `shipped_statuses` in `themes.config.json` sets which ProductLift statuses mean "done". Without
+  it, common names such as Completed, Done and Released are used.
+
 ## [1.9.0] — 2026-12-21
 
 HelpScout's list API moves to v3 ahead of a shutdown, and several ways PII could get past the

@@ -84,6 +84,7 @@ function theme(overrides: Partial<ThemeMatch> = {}): ThemeMatch {
     self_serve_failure_rate: null,
     mean_answer_confidence: null,
     scored_chat_count: 0,
+    shipped_count: 0,
     data_points: [
       { id: "hs-1", source: "REACTIVE", title: "Billing question" },
       { id: "pl-a", source: "PROACTIVE", title: "CSV export" },
@@ -99,6 +100,7 @@ function analysis(overrides: Partial<AnalysisResult> = {}): AnalysisResult {
     total_data_points: 2,
     reactive_count: 1,
     proactive_count: 1,
+    shipped_count: 0,
     deflected_count: 0,
     themes: [theme()],
     emerging_themes: [
