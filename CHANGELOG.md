@@ -4,6 +4,8 @@ All notable changes to this project are documented here. Format follows [Keep a 
 
 ## [Unreleased]
 
+## [1.9.0] — 2026-12-21
+
 HelpScout's list API moves to v3 ahead of a shutdown, and several ways PII could get past the
 scrubber are closed. Upgrade if you use HelpScout or handle payment-related support.
 
