@@ -4,6 +4,8 @@ All notable changes to this project are documented here. Format follows [Keep a 
 
 ## [Unreleased]
 
+## [1.10.0] — 2026-12-21
+
 Shipped requests no longer drive the ranking, so scores change and the methodology moves to v2.3.
 
 ### Changed
